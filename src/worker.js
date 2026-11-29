@@ -261,10 +261,13 @@ async function submitEvaluation(env, session, id, body) {
   if (max === 0) throw bad("Every section is marked not applicable — nothing to score.");
   if (incomplete.length) throw new HttpError(400, `Please answer every question first: ${incomplete.slice(0, 5).join("; ")}${incomplete.length > 5 ? "…" : ""}`);
   const notes = body && body.improvement_notes != null ? str(body.improvement_notes, 2000, "Areas for improvement") || null : null;
-  await env.DB.batch([
-    env.DB.prepare("UPDATE evaluations SET status='submitted',score=?,max_score=?,trained_count=?,submitted_at=CURRENT_TIMESTAMP,improvement_notes=COALESCE(?,improvement_notes) WHERE id=?").bind(score, max, trained, notes, id),
-    ...perSection.map(([sid, sc, mx]) => env.DB.prepare("INSERT OR REPLACE INTO eval_sections (evaluation_id,section_id,score,max) VALUES (?,?,?,?)").bind(id, sid, sc, mx)),
+  // Two submits racing past the check above must not both write: every statement only acts while the evaluation is still a draft.
+  // The batch runs as one transaction, so the section rows go in first (while it is a draft) and the status flip comes last.
+  const res = await env.DB.batch([
+    ...perSection.map(([sid, sc, mx]) => env.DB.prepare("INSERT OR REPLACE INTO eval_sections (evaluation_id,section_id,score,max) SELECT ?1,?2,?3,?4 WHERE EXISTS (SELECT 1 FROM evaluations WHERE id=?1 AND status='draft')").bind(id, sid, sc, mx)),
+    env.DB.prepare("UPDATE evaluations SET status='submitted',score=?,max_score=?,trained_count=?,submitted_at=CURRENT_TIMESTAMP,improvement_notes=COALESCE(?,improvement_notes) WHERE id=? AND status='draft'").bind(score, max, trained, notes, id),
   ]);
+  if (!res[res.length - 1].meta.changes) throw bad("Already submitted");   // same answer as the check at the top
   return evaluationDetail(env, session, id);
 }
 
@@ -320,7 +323,7 @@ async function aggregate(env, from, to, trainerId = null) {
   const who = "AND (?3 IS NULL OR e.trainer_id=?3)";
   const [trainers, stores, positions, visitAgg, evalAgg, posAgg, weakest, notes, misc] = await env.DB.batch([
     env.DB.prepare("SELECT id,employee_id,name,designation,status,created_at,approved_at,last_login,last_visit_at FROM trainers WHERE (?1 IS NULL OR id=?1)").bind(trainerId),
-    env.DB.prepare("SELECT id,name,username,area_manager,rom,region,city,active,last_visit_at FROM stores WHERE active=1 ORDER BY username COLLATE NOCASE LIMIT 400"),
+    env.DB.prepare("SELECT id,name,username,area_manager,rom,region,city,active,last_visit_at FROM stores WHERE active=1 ORDER BY username COLLATE NOCASE"),   // every active store: a cap here silently dropped stores from the totals and the per-store table
     env.DB.prepare("SELECT id,name FROM positions WHERE active=1 ORDER BY sort,id"),
     env.DB.prepare(`SELECT v.trainer_id, v.store_id, COUNT(*) n FROM visits v WHERE ${RV()} AND (?3 IS NULL OR v.trainer_id=?3) GROUP BY v.trainer_id, v.store_id`).bind(...A),
     // grouped by (trainer, store) — at most trainers x stores rows — so the Worker's own loop stays tiny
