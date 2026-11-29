@@ -323,7 +323,7 @@ async function aggregate(env, from, to, trainerId = null) {
   const who = "AND (?3 IS NULL OR e.trainer_id=?3)";
   const [trainers, stores, positions, visitAgg, evalAgg, posAgg, weakest, notes, misc] = await env.DB.batch([
     env.DB.prepare("SELECT id,employee_id,name,designation,status,created_at,approved_at,last_login,last_visit_at FROM trainers WHERE (?1 IS NULL OR id=?1)").bind(trainerId),
-    env.DB.prepare("SELECT id,name,username,area_manager,rom,region,city,active,last_visit_at FROM stores WHERE active=1 ORDER BY username COLLATE NOCASE LIMIT 400"),
+    env.DB.prepare("SELECT id,name,username,area_manager,rom,region,city,active,last_visit_at FROM stores WHERE active=1 ORDER BY username COLLATE NOCASE"),   // every active store: a cap here silently dropped stores from the totals and the per-store table
     env.DB.prepare("SELECT id,name FROM positions WHERE active=1 ORDER BY sort,id"),
     env.DB.prepare(`SELECT v.trainer_id, v.store_id, COUNT(*) n FROM visits v WHERE ${RV()} AND (?3 IS NULL OR v.trainer_id=?3) GROUP BY v.trainer_id, v.store_id`).bind(...A),
     // grouped by (trainer, store) — at most trainers x stores rows — so the Worker's own loop stays tiny
