@@ -186,6 +186,8 @@ export async function moduleRoutes(c) {
   // ---------- master dashboard numbers ----------
   if (path === "/api/home/summary" && method === "GET") {
     const o = owner();
+    // The per-trainer breakdown and the trainer list feed only the admin's team table / pending count, so they are queried only for the admin
+    // (they are unfiltered GROUP BYs over every row in the period — the bulk of this endpoint's D1 rows read).
     const [recs, svs, vis, evs, recent, byRec, bySv, byVis, byEv, trainers] = await env.DB.batch([
       env.DB.prepare(`SELECT module, kind, COUNT(*) n, COUNT(pct) scored, COALESCE(SUM(pct),0) sum_pct, SUM(CASE WHEN pct>=85 THEN 1 ELSE 0 END) good, SUM(CASE WHEN pct<65 THEN 1 ELSE 0 END) low
         FROM records WHERE (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) AND (?3 IS NULL OR created_by=?3) GROUP BY module, kind`).bind(from, to, o),
@@ -199,11 +201,13 @@ export async function moduleRoutes(c) {
         UNION ALL SELECT * FROM (
           SELECT 'sv' src, r.id, 'storevisit' module, '' kind, st.name name, r.overall_score pct, t.name by_name, r.created_at FROM sv_reports r JOIN stores st ON st.id=r.store_id LEFT JOIN trainers t ON t.id=r.trainer_id WHERE (?1 IS NULL OR r.trainer_id=?1) ORDER BY r.id DESC LIMIT 12)
         ORDER BY created_at DESC LIMIT 12`).bind(o),
-      env.DB.prepare(`SELECT created_by tid, module, COUNT(*) n FROM records WHERE (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) GROUP BY created_by, module`).bind(from, to),
-      env.DB.prepare(`SELECT trainer_id tid, COUNT(*) n FROM sv_reports WHERE (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) GROUP BY trainer_id`).bind(from, to),
-      env.DB.prepare(`SELECT trainer_id tid, COUNT(*) n FROM visits WHERE (?1 IS NULL OR started_at >= ?1) AND (?2 IS NULL OR started_at < ?2) GROUP BY trainer_id`).bind(from, to),
-      env.DB.prepare(`SELECT trainer_id tid, COUNT(*) n FROM evaluations WHERE status='submitted' AND (?1 IS NULL OR submitted_at >= ?1) AND (?2 IS NULL OR submitted_at < ?2) GROUP BY trainer_id`).bind(from, to),
-      env.DB.prepare("SELECT id,name,employee_id,designation,status FROM trainers ORDER BY name COLLATE NOCASE"),
+      ...(isAdmin ? [
+        env.DB.prepare(`SELECT created_by tid, module, COUNT(*) n FROM records WHERE (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) GROUP BY created_by, module`).bind(from, to),
+        env.DB.prepare(`SELECT trainer_id tid, COUNT(*) n FROM sv_reports WHERE (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) GROUP BY trainer_id`).bind(from, to),
+        env.DB.prepare(`SELECT trainer_id tid, COUNT(*) n FROM visits WHERE (?1 IS NULL OR started_at >= ?1) AND (?2 IS NULL OR started_at < ?2) GROUP BY trainer_id`).bind(from, to),
+        env.DB.prepare(`SELECT trainer_id tid, COUNT(*) n FROM evaluations WHERE status='submitted' AND (?1 IS NULL OR submitted_at >= ?1) AND (?2 IS NULL OR submitted_at < ?2) GROUP BY trainer_id`).bind(from, to),
+        env.DB.prepare("SELECT id,name,employee_id,designation,status FROM trainers ORDER BY name COLLATE NOCASE"),
+      ] : []),
     ]);
     let team = null;
     if (isAdmin) {
