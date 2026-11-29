@@ -261,10 +261,13 @@ async function submitEvaluation(env, session, id, body) {
   if (max === 0) throw bad("Every section is marked not applicable — nothing to score.");
   if (incomplete.length) throw new HttpError(400, `Please answer every question first: ${incomplete.slice(0, 5).join("; ")}${incomplete.length > 5 ? "…" : ""}`);
   const notes = body && body.improvement_notes != null ? str(body.improvement_notes, 2000, "Areas for improvement") || null : null;
-  await env.DB.batch([
-    env.DB.prepare("UPDATE evaluations SET status='submitted',score=?,max_score=?,trained_count=?,submitted_at=CURRENT_TIMESTAMP,improvement_notes=COALESCE(?,improvement_notes) WHERE id=?").bind(score, max, trained, notes, id),
-    ...perSection.map(([sid, sc, mx]) => env.DB.prepare("INSERT OR REPLACE INTO eval_sections (evaluation_id,section_id,score,max) VALUES (?,?,?,?)").bind(id, sid, sc, mx)),
+  // Two submits racing past the check above must not both write: every statement only acts while the evaluation is still a draft.
+  // The batch runs as one transaction, so the section rows go in first (while it is a draft) and the status flip comes last.
+  const res = await env.DB.batch([
+    ...perSection.map(([sid, sc, mx]) => env.DB.prepare("INSERT OR REPLACE INTO eval_sections (evaluation_id,section_id,score,max) SELECT ?1,?2,?3,?4 WHERE EXISTS (SELECT 1 FROM evaluations WHERE id=?1 AND status='draft')").bind(id, sid, sc, mx)),
+    env.DB.prepare("UPDATE evaluations SET status='submitted',score=?,max_score=?,trained_count=?,submitted_at=CURRENT_TIMESTAMP,improvement_notes=COALESCE(?,improvement_notes) WHERE id=? AND status='draft'").bind(score, max, trained, notes, id),
   ]);
+  if (!res[res.length - 1].meta.changes) throw bad("Already submitted");   // same answer as the check at the top
   return evaluationDetail(env, session, id);
 }
 
