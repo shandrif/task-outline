@@ -1,11 +1,11 @@
-/* Workshop / Projects tab: workshops, projects, weekly accomplishments, upcoming weekly accomplishments.
+/* Workshop / Projects tab: workshops, projects, daily/weekly accomplishments, upcoming weekly accomplishments.
    Its own data (not part of any dashboard). Loaded after app.js and modules.js (shares their helpers). */
 "use strict";
 
 const WS_TABS = [
   { key: "workshop", label: "Workshop", plural: "Workshops", titled: true, nameLabel: "Workshop name", textLabel: "What was done" },
   { key: "project", label: "Project", plural: "Projects", titled: true, nameLabel: "Project name", textLabel: "What was done" },
-  { key: "weekly", label: "Weekly accomplishments", plural: "Weekly accomplishments", titled: false, textLabel: "Accomplishments" },
+  { key: "weekly", label: "Daily/Weekly accomplishments", plural: "Daily/Weekly accomplishments", titled: false, textLabel: "Accomplishments" },
   { key: "upcoming", label: "Upcoming weekly accomplishments", plural: "Upcoming weekly accomplishments", titled: false, textLabel: "Accomplishments" },
 ];
 const WS_BY = Object.fromEntries(WS_TABS.map((t) => [t.key, t]));
@@ -114,7 +114,7 @@ async function workshopView() {
   }
   draw();
   return shell(h("div", {},
-    pageHead("Workshop / Projects", admin ? "Every trainer’s workshops, projects and weekly accomplishments. This tab is separate from the dashboards." : "Log your workshops, projects and weekly accomplishments. This tab is separate from the dashboards.",
+    pageHead("Workshop / Projects", admin ? "Every trainer’s workshops, projects and daily/weekly accomplishments. This tab is separate from the dashboards." : "Log your workshops, projects and daily/weekly accomplishments. This tab is separate from the dashboards.",
       periodHolder,
       h("button", { class: "btn ghost", onclick: () => wsExport(all.filter(wsInPeriod), admin) }, "Export to Excel"),
       h("button", { class: "btn teal", onclick: () => wsForm(null, reload) }, "+ Add entry")),
@@ -189,18 +189,18 @@ function wsExport(rows, admin) {
     sections: [
       { title: "By section", note: "how many entries, and how far along they are", cols: [["Section", 3, "left"], ["Entries", 1], ["Open", 1], ["Ongoing", 1], ["Completed", 1], ["Completed %", 1], ["Progress", 2, "left"]],
         rows: WS_TABS.map((t) => { const l = rows.filter((r) => r.section === t.key), p = rateOf(l); return [cName(t.plural), l.length, cnt(l, "open"), cnt(l, "ongoing"), cnt(l, "completed"), cPct(p), cBar(p)]; }) },
-      multi && { title: "By trainer", note: "who logged what — most entries first", cols: [["Trainer", 2, "left"], ["Employee ID", 1], ["Workshops", 1], ["Projects", 1], ["Weekly", 1], ["Upcoming", 1], ["Total", 1], ["Completed %", 1], ["Progress", 1, "left"]],
+      multi && { title: "By trainer", note: "who logged what — most entries first", cols: [["Trainer", 2, "left"], ["Employee ID", 1], ["Workshops", 1], ["Projects", 1], ["Daily/Weekly", 1], ["Upcoming", 1], ["Total", 1], ["Completed %", 1], ["Progress", 1, "left"]],
         rows: [...new Set(rows.map(trainerOf))].map((n) => ({ n, l: rows.filter((r) => trainerOf(r) === n) })).sort((a, b) => b.l.length - a.l.length || a.n.localeCompare(b.n))
           .map(({ n, l }) => { const p = rateOf(l); return [cName(n), l[0].trainer_employee_id || "—", ...WS_TABS.map((t) => l.filter((r) => r.section === t.key).length), { v: l.length, bold: true }, cPct(p), cBar(p)]; }) },
       { title: "Still open or ongoing", note: `workshops and projects not completed yet — oldest first${pending.length > 15 ? ` · 15 of ${pending.length}` : ""}`, cols: [["Date", 1], ["Section", 1], ["Name", 3, "left"], ["Trainer", 2, "left"], ["Status", 1], ["Days since", 2]],
         rows: pending.slice(0, 15).map((r) => [cDay(r.entry_date), WS_BY[r.section].label, cName(r.title), { v: trainerOf(r), align: "left" }, stCell(r.status), wsDays(r.entry_date)]), empty: "Everything is completed. 🎉" },
-      { title: "Activity by month", note: "entries per month, by the date on the entry", cols: [["Month", 2, "left"], ["Workshops", 1], ["Projects", 1], ["Weekly", 1], ["Upcoming", 1], ["Total", 1], ["Volume", 3, "left"]],
+      { title: "Activity by month", note: "entries per month, by the date on the entry", cols: [["Month", 2, "left"], ["Workshops", 1], ["Projects", 1], ["Daily/Weekly", 1], ["Upcoming", 1], ["Total", 1], ["Volume", 3, "left"]],
         rows: months.map((m) => { const l = rows.filter((r) => r.entry_date.startsWith(m)); return [cName(new Date(`${m}-01T00:00:00`).toLocaleDateString(undefined, { month: "long", year: "numeric" })), ...WS_TABS.map((t) => l.filter((r) => r.section === t.key).length), { v: l.length, bold: true }, cVol(l.length, maxM, 24)]; }) },
     ],
     tip: "Each section has its own sheet with every entry in full — use the filter arrows in the header row to sort or filter.",
     sheets: WS_TABS.map((t) => {
       const list = rows.filter((r) => r.section === t.key).sort((a, b) => b.entry_date.localeCompare(a.entry_date) || b.id - a.id);
-      return { name: t.key === "upcoming" ? "Upcoming weekly" : t.key === "weekly" ? "Weekly" : t.plural, title: t.plural, tab: t.titled ? XC.tan : XC.teal, rows: list,
+      return { name: t.key === "upcoming" ? "Upcoming weekly" : t.key === "weekly" ? "Daily-Weekly" : t.plural, title: t.plural, tab: t.titled ? XC.tan : XC.teal, rows: list,
         summary: `${plural(list.length, "entry", "entries")}  ·  ${cnt(list, "open")} open  ·  ${cnt(list, "ongoing")} ongoing  ·  ${cnt(list, "completed")} completed`,
         cols: [
           { label: "#", get: (_, i) => i + 1, type: "int", width: 5, muted: true }, { label: "Date", get: (r) => r.entry_date, type: "date" },
