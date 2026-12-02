@@ -808,22 +808,12 @@ async function adminHome() {
   const barRows = (rows) => rows.map((r) => h("div", { class: "secrow" },
     h("b", {}, r.name), r.avg_pct == null ? h("span", { class: "muted small" }, "No evaluations yet") : h("div", { class: `bar ${pctClass(r.avg_pct)}` }, h("i", { style: `width:${r.avg_pct}%` })),
     h("span", { class: `pct ${pctClass(r.avg_pct)}` }, fmtPct(r.avg_pct))));
-  const cov = pct(t.stores_visited, t.stores);
   const stores = d.byStore.map((s) => ({ ...s, avg: s.sum_max ? pct(s.sum_score, s.sum_max) : null }));
 
   const adminTiles = () => {
     const per = periodText();
-    const repeat = t.visits - t.stores_visited;
-    const trainerRows = d.byTrainer.filter((x) => x.visits > 0).sort((a, b) => b.visits - a.visits).map((x) => [x.name, x.visits, x.stores_visited]);
-    const visited = stores.filter((s) => s.visits > 0).sort((a, b) => b.visits - a.visits), not = stores.filter((s) => !s.visits);
     const posRows = d.byPosition.filter((p) => p.evaluations > 0).map((p) => [p.name, p.evaluations, fmtPct(p.avg_pct)]);
     return [
-      tile("tealk", t.visits, `Visits made · across ${t.stores_visited} store${t.stores_visited === 1 ? "" : "s"}`, { title: "Visits made", headline: `${t.visits} visit${t.visits === 1 ? "" : "s"} to ${t.stores_visited} different store${t.stores_visited === 1 ? "" : "s"}`,
-        text: [`This counts every visit a trainer started in ${per}. A store visited twice — by the same trainer or by two different trainers — counts as two visits, so visits can be higher than stores.`, repeat > 0 ? `${t.visits} visits − ${t.stores_visited} different stores = ${repeat} repeat visit${repeat === 1 ? "" : "s"}.` : "Every visit was to a different store.", `${t.trainers} trainer${t.trainers === 1 ? " is" : "s are"} approved.`],
-        sections: [{ title: "Visits per trainer", head: ["Trainer", "Visits", "Different stores"], rows: trainerRows }, { title: "Stores visited more than once", head: ["Store", "Visits"], rows: visited.filter((s) => s.visits > 1).map((s) => [`${s.username} · ${s.name}`, s.visits]), empty: "No store was visited more than once." }] }),
-      tile("", `${t.stores_visited}/${t.stores}`, `Different stores visited · ${fmtPct(cov)} coverage`, { title: "Stores visited", headline: `${t.stores_visited} of ${t.stores} stores (${fmtPct(cov)})`,
-        text: [`${t.stores} is every active store in the Stores list. A store counts as visited when at least one trainer started a visit there in ${per} — however many visits it had, it is counted once.`, `${not.length} store${not.length === 1 ? " has" : "s have"} not been visited in this period. Use the period selector at the top to look at a different range.`],
-        sections: [{ title: `Not visited in ${per} (${not.length})`, head: ["Store", "Area manager", "City"], rows: not.map((s) => [`${s.username} · ${s.name}`, s.area_manager || "", s.city || ""]), empty: "Every store was visited." }, { title: `Visited (${visited.length})`, head: ["Store", "Visits", "Last visit"], rows: visited.map((s) => [`${s.username} · ${s.name}`, s.visits, fmtDate(s.last_visit)]) }] }),
       tile("tank", t.evaluations, `Staff evaluations · ${t.drafts} unsubmitted`, { title: "Staff evaluations", headline: `${t.evaluations} submitted evaluation${t.evaluations === 1 ? "" : "s"}`,
         text: [`Each submitted staff evaluation in ${per} counts once. ${t.drafts} draft${t.drafts === 1 ? " is" : "s are"} still being filled in and ${t.drafts === 1 ? "is" : "are"} not counted. Evaluating the same person on two visits counts twice.`],
         sections: [{ title: "By position", head: ["Position", "Evaluations", "Average"], rows: posRows }, { title: "By trainer", head: ["Trainer", "Evaluations", "Staff evaluated"], rows: d.byTrainer.filter((x) => x.evaluations > 0).sort((a, b) => b.evaluations - a.evaluations).map((x) => [x.name, x.evaluations, x.staff_evaluated]) }] }),
@@ -877,7 +867,7 @@ async function adminHome() {
   return shell(h("div", {},
     pageHead("Dashboard", "Trainer visits to stores, staff evaluated, and where more training is needed.", rangeBar()),
     t.pending > 0 && h("a", { class: "notice", href: "#/admin/trainers" }, `${t.pending} trainer${t.pending === 1 ? " is" : "s are"} waiting for your approval → Review`),
-    h("div", { class: "grid g4" }, adminTiles()),
+    h("div", { class: "grid g2", style: "grid-template-columns:repeat(2,1fr)" }, adminTiles()),
     staffByPosition(d.byPosition),
     coverageSection(),
     verifyTopicsSection(),
