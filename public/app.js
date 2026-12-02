@@ -142,7 +142,7 @@ const fmtDateTime = (s) => (s ? new Date(s.replace(" ", "T") + "Z").toLocaleStri
 const daysSince = (s) => (s ? Math.floor((Date.now() - new Date(s.replace(" ", "T") + "Z")) / 864e5) : null);
 
 // ---- liquid navbar (React island, loaded after first paint; plain links are the fallback) ----
-const NAV_KEYS = { "#/home": "dashboard", "#/m/onboarding": "onboarding", "#/m/npd": "npd", "#/admin": "evaluations", "#/verify": "evaluations", "#/sv": "visits", "#/m/coaching": "coaching", "#/m/development": "growth", "#/workshop": "workshop" };
+const NAV_KEYS = { "#/home": "dashboard", "#/m/onboarding": "onboarding", "#/lms": "certification", "#/m/npd": "npd", "#/admin": "evaluations", "#/verify": "evaluations", "#/sv": "visits", "#/m/coaching": "coaching", "#/m/development": "growth", "#/workshop": "workshop" };
 let navHost = null, navApi = null, navRole = null, navLinks = [];
 function syncNav(links, activeIdx) {
   navLinks = links;
@@ -158,11 +158,11 @@ function syncNav(links, activeIdx) {
 }
 
 const VERIFY_SUB = new Set(["#/admin", "#/admin/trainers", "#/admin/visits", "#/admin/stores", "#/admin/questions", "#/admin/designations", "#/verify", "#/visit/new"]);
-const ONB_SUB = new Set(["#/m/onboarding", "#/lms"]);   // Onboarding: records + Certification (LMS quizzes)
 // Left sidebar navigation (layout only; every page below it is unchanged)
 const SIDE_ICONS = {
   "#/home": '<rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/>',
   "#/m/onboarding": '<circle cx="10" cy="8.5" r="3.4"/><path d="M3.8 19.5c.9-3.4 3.3-5 6.2-5s5.3 1.6 6.2 5"/><path d="M18 7.5v6M15 10.5h6"/>',
+  "#/lms": '<circle cx="12" cy="9" r="5"/><path d="m9.7 8.9 1.6 1.6 3-3.1"/><path d="M8.8 13.2 7.5 20.5l4.5-2.4 4.5 2.4-1.3-7.3"/>',
   "#/m/npd": '<path d="M9.5 4h5"/><path d="M10.5 4v5.3L5.7 17.6A2 2 0 0 0 7.4 20.6h9.2a2 2 0 0 0 1.7-3L13.5 9.3V4"/><path d="M8.5 15h7"/>',
   verify: '<rect x="5" y="4.5" width="14" height="16" rx="2.5"/><path d="M9 4.5h6V7H9z"/><path d="m8.8 13.2 2.2 2.2 4.2-4.4"/>',
   "#/sv": '<path d="M12 21s6.5-5.6 6.5-11a6.5 6.5 0 0 0-13 0c0 5.4 6.5 11 6.5 11Z"/><circle cx="12" cy="10" r="2.4"/>',
@@ -175,7 +175,7 @@ const sideIcon = (key) => { const s = h("span", { class: "side-ico", "aria-hidde
 // so the sidebar never redraws or flashes. The highlight moves the moment a link is clicked (before the data arrives).
 let LAYOUT = null;
 const verifyHref = () => (session.role === "admin" ? "#/admin" : "#/verify");
-const sideLinks = () => [["#/home", "Dashboard"], ["#/m/onboarding", "Onboarding"], ["#/m/npd", "NPD"], [verifyHref(), "Verification"], ["#/sv", "Store visit"], ["#/m/coaching", "Coaching"], ["#/m/development", "People dev"], ["#/workshop", "Workshop"]];
+const sideLinks = () => [["#/home", "Dashboard"], ["#/m/onboarding", "Onboarding"], ["#/lms", "Certification"], ["#/m/npd", "NPD"], [verifyHref(), "Verification"], ["#/sv", "Store visit"], ["#/m/coaching", "Coaching"], ["#/m/development", "People dev"], ["#/workshop", "Workshop"]];
 // which sidebar item a page belongs to
 function navIndexFor(active) {
   if (!active || active === "#/") active = "#/verify";
@@ -183,7 +183,7 @@ function navIndexFor(active) {
   const links = sideLinks();
   if (VERIFY_SUB.has(base) || /^#\/(admin|visit|eval)\b/.test(base)) return links.findIndex(([href]) => href === verifyHref());
   if (/^#\/sv\b/.test(base)) return links.findIndex(([href]) => href === "#/sv");
-  if (ONB_SUB.has(base) || /^#\/lms\b/.test(base)) return links.findIndex(([href]) => href === "#/m/onboarding");
+  if (/^#\/lms\b/.test(base)) return links.findIndex(([href]) => href === "#/lms");
   const i = links.findIndex(([href]) => href === base);
   return i < 0 ? 0 : i;
 }
@@ -229,8 +229,8 @@ function shell(content, active) {
   const admin = session.role === "admin";
   const sub = VERIFY_SUB.has(active) ? (admin
     ? [["#/admin", "Dashboard"], ["#/admin/trainers", "Trainers"], ["#/admin/visits", "Visits"], ["#/admin/stores", "Stores"], ["#/admin/questions", "Questions"], ["#/admin/designations", "Designations"]]
-    : [["#/verify", "My visits"], ["#/visit/new", "New visit"]]) : ONB_SUB.has(active) ? [["#/m/onboarding", "Records"], ["#/lms", "Certification"]] : null;
-  const subLabel = ONB_SUB.has(active) ? "Onboarding" : "Verification";
+    : [["#/verify", "My visits"], ["#/visit/new", "New visit"]]) : null;
+  const subLabel = "Verification";
   // the page itself: a fresh element each time, so only it fades in
   const page = h("div", { class: "page" }, sub && h("nav", { class: "subnav no-print", "aria-label": `${subLabel} sections` }, h("span", { class: "small muted" }, subLabel), sub.map(([href, label]) => h("a", { href, class: active === href ? "on" : "" }, label))), content);
   LAYOUT.main.classList.remove("busy");
@@ -1283,7 +1283,10 @@ async function renderRouteInner(seq = routeSeq) {
 
 function render() { if (session.role) renderRoute(); else { LAYOUT = null; $app.replaceChildren(loginView()); } }
 window.addEventListener("hashchange", () => session.role && renderRoute());
-api("/me").then((s) => { session = s; render(); }).catch(() => render());
+// ask who is signed in straight away, but draw only once every page script (lms.js, workshop.js, …) has loaded,
+// otherwise refreshing on one of those pages can run before it is defined
+const domReady = new Promise((ok) => (document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", ok, { once: true }) : ok()));
+api("/me").then((s) => { session = s; }).catch(() => {}).then(() => domReady).then(render);
 
 // ---------- admin: designations (the only place they can be added, renamed or removed) ----------
 async function adminDesignations() {
