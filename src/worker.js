@@ -332,7 +332,7 @@ const NOTES_SQL = (extra = "") => `SELECT e.id,e.staff_name,e.improvement_notes,
 async function aggregate(env, from, to, trainerId = null) {
   const A = [from, to, trainerId];
   const who = "AND (?3 IS NULL OR e.trainer_id=?3)";
-  const [trainers, stores, positions, visitAgg, evalAgg, posAgg, weakest, notes, misc] = await env.DB.batch([
+  const [trainers, stores, positions, visitAgg, evalAgg, posAgg, weakest, notes, misc, trPosAgg] = await env.DB.batch([
     env.DB.prepare("SELECT id,employee_id,name,designation,status,created_at,approved_at,last_login,last_visit_at FROM trainers WHERE (?1 IS NULL OR id=?1)").bind(trainerId),
     env.DB.prepare("SELECT id,name,username,area_manager,rom,region,city,active,last_visit_at FROM stores WHERE active=1 ORDER BY username COLLATE NOCASE LIMIT 400"),
     env.DB.prepare("SELECT id,name FROM positions WHERE active=1 ORDER BY sort,id"),
@@ -350,6 +350,9 @@ async function aggregate(env, from, to, trainerId = null) {
     env.DB.prepare(WEAK_SQL(who)).bind(...A),
     env.DB.prepare(NOTES_SQL(who)).bind(...A),
     env.DB.prepare("SELECT (SELECT COUNT(*) FROM trainers WHERE status='pending') pending, (SELECT COUNT(*) FROM trainers WHERE status='approved') approved, (SELECT COUNT(*) FROM evaluations WHERE status='draft') drafts"),
+    // verification by trainer and position: evaluations, people and average score for each pair
+    env.DB.prepare(`SELECT e.trainer_id, e.position_id, COUNT(*) n, SUM(e.score) sc, SUM(e.max_score) mx, COUNT(DISTINCT e.store_id || '|' || lower(trim(e.staff_name))) staff
+                    FROM evaluations e WHERE ${RE()} ${who} GROUP BY e.trainer_id, e.position_id`).bind(...A),
   ]);
 
   const T = new Map(trainers.results.map((t) => [t.id, { ...t, last_visit: t.last_visit_at, visits: 0, stores: new Set(), evaluations: 0, staff_evaluated: 0, sum_score: 0, sum_max: 0, sum_trained: 0 }]));
@@ -377,6 +380,7 @@ async function aggregate(env, from, to, trainerId = null) {
     },
     byTrainer: [...T.values()].map(({ stores: set, last_visit_at, ...t }) => ({ ...t, stores_visited: set.size })),
     byPosition: [...P.values()].map((p) => ({ id: p.id, name: p.name, evaluations: p.evaluations, avg_pct: r1(p.sc, p.mx), trained_pct: r1(p.tr, p.mx), staff: p.staff, stores: p.stores, full_trained: p.full_trained, strong: p.strong, low: p.low })),
+    byTrainerPosition: trPosAgg.results.map((r) => ({ trainer_id: r.trainer_id, position_id: r.position_id, evaluations: r.n, staff: r.staff, score: r.sc || 0, max: r.mx || 0, avg_pct: r1(r.sc || 0, r.mx || 0) })),
     byStore, weakest: weakest.results, notes: notes.results,
   };
 }

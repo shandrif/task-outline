@@ -869,6 +869,7 @@ async function adminHome() {
     t.pending > 0 && h("a", { class: "notice", href: "#/admin/trainers" }, `${t.pending} trainer${t.pending === 1 ? " is" : "s are"} waiting for your approval → Review`),
     h("div", { class: "grid g2", style: "grid-template-columns:repeat(2,1fr)" }, adminTiles()),
     staffByPosition(d.byPosition),
+    trainerByPosition(d),
     coverageSection(),
     verifyTopicsSection(),
     h("div", { class: "card" }, h("h2", {}, "Trainers"), h("p", { class: "muted small" }, "Click a trainer to see every visit, store, staff member and note."), trainerGrid.el),
@@ -912,6 +913,30 @@ function staffByPosition(list) {
     h("div", { class: "row spread" }, h("h2", {}, "Staff verified by position"), h("span", { class: "chip" }, `${total} staff in total`)),
     h("p", { class: "muted small" }, `How many people of each role were evaluated in ${per}, and how well trained they are. Click a position for details.`),
     h("div", { class: "poscards" }, shown.map(card)));
+}
+
+// "Verification by trainer & position": one row per trainer, one column per position, each cell the average score and how many evaluations
+function trainerByPosition(d) {
+  const per = periodText();
+  const positions = d.byPosition.filter((p) => p.evaluations > 0);
+  const cell = new Map((d.byTrainerPosition || []).map((x) => [`${x.trainer_id}|${x.position_id}`, x]));
+  const rows = d.byTrainer.filter((x) => x.evaluations > 0).map((x) => {
+    const r = { id: x.id, name: x.name, sub: `${x.employee_id} · ${x.designation}`, evaluations: x.evaluations, avg: x.sum_max ? pct(x.sum_score, x.sum_max) : null };
+    for (const p of positions) { const c = cell.get(`${x.id}|${p.id}`); r[`p${p.id}`] = c ? c.avg_pct : null; r[`n${p.id}`] = c ? c.evaluations : 0; r[`s${p.id}`] = c ? c.staff : 0; }
+    return r;
+  });
+  const val = (a, n, staff) => (n ? h("span", { title: `${n} evaluation${n === 1 ? "" : "s"}${staff === "" ? "" : ` · ${staff} staff`}` }, avgCell(a), h("div", { class: "small muted" }, `${n} eval${n === 1 ? "" : "s"}`)) : h("span", { class: "muted" }, "—"));
+  const g = grid({
+    rows, sort: { key: "name", dir: 1 }, searchIn: (x) => `${x.name} ${x.sub}`, maxHeight: "560px", empty: `No verifications in ${per}.`,
+    onRow: (x) => (location.hash = `#/admin/trainer/${x.id}`),
+    cols: [{ key: "name", label: "Trainer", render: (x) => h("span", {}, h("b", {}, x.name), h("div", { class: "small muted" }, x.sub)) },
+      { key: "avg", label: "All positions", num: true, render: (x) => val(x.avg, x.evaluations, "") },
+      ...positions.map((p) => ({ key: `p${p.id}`, label: p.name, num: true, render: (x) => val(x[`p${p.id}`], x[`n${p.id}`], x[`s${p.id}`]) }))],
+  });
+  return h("div", { class: "card" },
+    h("div", { class: "row spread" }, h("h2", {}, "Verification by trainer & position"), h("span", { class: "chip" }, `${rows.length} trainer${rows.length === 1 ? "" : "s"} · ${positions.length} position${positions.length === 1 ? "" : "s"}`)),
+    h("p", { class: "muted small" }, `Average score each trainer gave for each position in ${per}, with the number of evaluations under it. Click a column to sort; click a trainer for their visits.`),
+    g.el);
 }
 
 // clicking a position: the people verified for it, one row per person (their latest evaluation), each opening the full evaluation

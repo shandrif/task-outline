@@ -119,6 +119,9 @@ async function reportDepartment(from, to, label) {
   const byPos = d.admin.byPosition.filter((p) => p.evaluations > 0);
   const topicsTop = [...d.topics.topics].sort((a, b) => b.staff - a.staff).slice(0, 15);
   const covT = d.cov.trainers.map((x) => ({ ...x, share: x.visits ? Math.round((100 * x.repeat_visits) / x.visits) : 0 })).sort((a, b) => b.share - a.share);
+  const posName = new Map(d.admin.byPosition.map((p) => [p.id, p.name])), trName = new Map(d.admin.byTrainer.map((x) => [x.id, x.name]));
+  const trPos = (d.admin.byTrainerPosition || []).map((x) => ({ ...x, trainer: trName.get(x.trainer_id) || "(unknown)", position: posName.get(x.position_id) || "(removed position)" }))
+    .sort((a, b) => a.trainer.localeCompare(b.trainer) || b.evaluations - a.evaluations);
   const verification = {
     sheetName: "Verification", tab: XC.teal, title: "Verification (SBS)",
     kpis: [
@@ -132,6 +135,8 @@ async function reportDepartment(from, to, label) {
       { title: "By trainer", note: "visits, coverage and scores", cols: [["Trainer", 2, "left"], ["Visits", 1], ["Stores", 1], ["Repeat %", 1], ["Evals", 1], ["People", 1], ["Average", 1], ["Flag", 2, "left"]],
         rows: covT.map((x) => { const tr = trainers.find((y) => y.name === x.name); const f = x.visits >= 4 && x.share >= 50 ? ["Repeating stores", XC.bad] : x.visits >= 3 && x.share >= 30 ? ["Watch", XC.warn] : ["Spread out", XC.good];
           return [cName(x.name), x.visits, x.stores, { v: x.share / 100, fmt: "0%", bold: true, color: f[1] }, tr?.evals ?? 0, tr?.people ?? 0, cPct(tr?.avg ?? null), { v: f[0], bold: true, color: f[1], align: "left" }]; }) },
+      { title: "By trainer and position", note: "average score each trainer gave per position", cols: [["Trainer", 3, "left"], ["Position", 2, "left"], ["Evals", 1], ["People", 1], ["Average", 1], ["Progress", 2, "left"]],
+        rows: trPos.map((x) => [cName(x.trainer), { v: x.position, align: "left" }, x.evaluations, x.staff, cPct(x.avg_pct), cBar(x.avg_pct)]), empty: "No verifications in this period." },
       { title: "Verification by topic", note: `top 15 of ${d.topics.topics.length} topics`, cols: [["Topic", 4, "left"], ["Position", 2, "left"], ["Staff", 1], ["Trainers", 1], ["Performed", 1], ["", 1]],
         rows: topicsTop.map((x) => [cName(x.title), { v: x.position, align: "left" }, x.staff, x.trainers, cPct(x.pct), ""]) },
       { title: "Same trainer, same store 3+ times", cols: [["Trainer", 3, "left"], ["Store", 5, "left"], ["Visits", 1], ["", 1]],
@@ -219,6 +224,9 @@ async function reportDepartment(from, to, label) {
         cols: [{ label: "Date", get: (e) => e.submitted_at, type: "datetime" }, { label: "Staff", get: (e) => e.staff_name, bold: true, width: 22 }, { label: "Staff ID", get: (e) => e.staff_code, width: 11 }, { label: "Position", get: (e) => e.position_name, width: 16 },
           { label: "Score", get: (e) => e.p, type: "pct" }, { label: "Training", get: (e) => e.tp, type: "pct" }, { label: "Trainer", get: (e) => e.trainer_name, width: 20 }, { label: "Store", get: (e) => `${e.store_code} · ${e.store_name}`, width: 26 },
           { label: "Area manager", get: (e) => e.area_manager, width: 20 }, { label: "Region", get: (e) => e.region, width: 12 }, { label: "Areas for improvement", get: (e) => e.improvement_notes, type: "long", width: 45 }] },
+      { name: "Data · Trainer x position", title: "Verification by trainer and position", rows: trPos, summary: `${plural(new Set(trPos.map((x) => x.trainer_id)).size, "trainer")} · ${plural(trPos.reduce((n, x) => n + x.evaluations, 0), "evaluation")}`, tab: XC.teal,
+        cols: [{ label: "Trainer", get: (x) => x.trainer, bold: true, width: 24 }, { label: "Position", get: (x) => x.position, width: 20 }, { label: "Evaluations", get: (x) => x.evaluations, type: "int", width: 12 },
+          { label: "Staff evaluated", get: (x) => x.staff, type: "int", width: 14 }, { label: "Average score", get: (x) => x.avg_pct, type: "pct", width: 14 }] },
       { name: "Data · Topics", title: "Verification by topic", rows: [...d.topics.topics].sort((a, b) => b.staff - a.staff), summary: plural(d.topics.topics.length, "topic"), tab: XC.teal,
         cols: [{ label: "Topic", get: (x) => x.title, bold: true, width: 36 }, { label: "Position", get: (x) => x.position, width: 20 }, { label: "Staff verified", get: (x) => x.staff, type: "int", width: 12 }, { label: "Trainers", get: (x) => x.trainers, type: "int" }, { label: "Performed", get: (x) => x.pct, type: "pct" }] },
       { name: "Data · Stores", title: "Store coverage", rows: [...d.cov.stores].sort((a, b) => b.visits - a.visits), summary: `${t.stores_visited} of ${d.cov.stores.length} visited`, tab: XC.teal,
