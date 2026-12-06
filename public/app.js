@@ -445,50 +445,80 @@ async function visitView(id) {
   const fuDate = h("input", { type: "date", value: v.follow_up_date || "", disabled: !isTrainer, style: "width:auto" });
   const saveNotes = async () => { try { await api(`/visits/${v.id}`, { method: "PATCH", body: { notes: notes.value, follow_up: fu.checked, follow_up_date: fuDate.value } }); toast("Saved"); } catch (e) { toast(e.message); } };
 
+  // Finish visit: first asks whether any gap was found. "No" finishes straight away; "Yes" opens the Needs coaching form
+  // (each gap becomes a Coaching record of this trainer), then the visit is finished.
   const finish = async () => {
-    if (!(await confirmBox("Finish this visit?", submitted.length ? `${submitted.length} staff evaluation${submitted.length === 1 ? "" : "s"} will be saved with this visit.` : "No staff were evaluated in this visit. It will still count as a visit to this store.", "Finish visit"))) return;
+    if (v.drafts) return toast(`Finish or delete the ${v.drafts} unsubmitted evaluation${v.drafts === 1 ? "" : "s"} first`);
+    const summary = submitted.length ? `${submitted.length} staff evaluation${submitted.length === 1 ? "" : "s"} will be saved with this visit.` : "No staff were evaluated in this visit. It will still count as a visit to this store.";
+    const ans = await modal("Finish this visit?", h("div", { class: "stack" }, h("p", { style: "margin:0" }, summary),
+      h("p", { style: "margin:0;font-weight:800" }, "Did you find any gap that needs coaching?")), (close) => [
+      h("button", { class: "btn ghost", onclick: () => close(null) }, "Cancel"),
+      h("button", { class: "btn ghost", onclick: () => close("gap") }, "Yes, there is a gap"),
+      h("button", { class: "btn teal", onclick: () => close("none") }, "No gaps · finish visit"),
+    ]);
+    if (!ans) return;
+    if (ans === "gap" && !(await gapForm())) return;
     try { await api(`/visits/${v.id}/finish`, { method: "POST", body: { notes: notes.value, follow_up: fu.checked, follow_up_date: fuDate.value } }); cache.delete("/stores"); toast("Visit finished"); renderRoute(); }
-    catch (e) { toast(e.message); }
+    catch (e) { toast(e.message); renderRoute(); }
   };
   const removeVisit = async () => {
     if (!(await confirmBox("Delete this visit?", "The visit and all its evaluations will be removed permanently.", "Delete", true))) return;
     try { await api(`/visits/${v.id}`, { method: "DELETE" }); cache.delete("/stores"); location.hash = back; } catch (e) { toast(e.message); }
   };
 
-  // --- coaching needed: any gap found in this visit goes to the Coaching tab ("Needs coaching") ---
-  const coachCard = (() => {
-    const mine = isTrainer && v.trainer_id === session.trainer.id;
+  // --- needs coaching: asked only when the visit is finished; each gap goes to the Coaching tab ---
+  // resolves true once at least one gap is saved and the trainer chose to finish, null if they backed out
+  const gapForm = () => {
+    const saved = [];
     const sentNames = new Set(coaching.map((c) => String(c.name).trim().toLowerCase()));
     const low = submitted.filter((e) => e.max_score && pct(e.score, e.max_score) < WARN && !sentNames.has(String(e.staff_name).trim().toLowerCase()));
     const cErr = h("div", { class: "err hidden" });
     const cName = h("input", { type: "text", maxlength: 120, placeholder: "Employee name", list: "coach-names", autocomplete: "off" });
     const cId = h("input", { type: "text", maxlength: 40, placeholder: "Optional" });
     const cTopic = h("input", { type: "text", maxlength: 120, placeholder: "e.g. Latte art, Upselling", list: "coach-topics", autocomplete: "off" });
-    const cDetails = h("textarea", { rows: 2, maxlength: 1000, placeholder: "What you explained or demonstrated, and what to keep practising" });
+    const cDetails = h("textarea", { rows: 3, maxlength: 1000, placeholder: "What you explained or demonstrated, and what to keep practising" });
     const cPct = h("input", { type: "number", min: 0, max: 100, step: "0.1", inputmode: "decimal", placeholder: "0–100" });
     const fill = (e) => { cName.value = e.staff_name; cId.value = e.staff_code || ""; cTopic.value = e.gaps?.[0]?.title || ""; cDetails.value = `Scored ${pct(e.score, e.max_score)}% in ${e.position_name}${e.gaps?.length ? ` · weakest: ${e.gaps.map((g) => `${g.title} ${g.pct}%`).join(", ")}` : ""}. Coaching given: `; cTopic.focus(); };
     cName.addEventListener("change", () => { const e = submitted.find((x) => x.staff_name.toLowerCase() === cName.value.trim().toLowerCase()); if (e && !cId.value) cId.value = e.staff_code || ""; });
-    const send = h("button", { class: "btn teal", type: "submit" }, "Submit coaching");
-    const form = mine && h("form", { class: "stack", onsubmit: async (ev) => {
-      ev.preventDefault(); cErr.classList.add("hidden"); send.disabled = true;
-      try { await api(`/visits/${v.id}/coaching`, { method: "POST", body: { name: cName.value, emp_id: cId.value, topic: cTopic.value, details: cDetails.value, pct: cPct.value } }); toast(`Coaching saved to your Coaching tab: ${cName.value}`); renderRoute(); }
-      catch (ex) { cErr.textContent = ex.message; cErr.classList.remove("hidden"); send.disabled = false; }
-    } },
+    const savedList = h("div", { class: "chips", style: "margin-top:0" });
+    const drawSaved = () => savedList.replaceChildren(...(saved.length ? [h("span", { class: "small muted" }, "Saved to Coaching:"), ...saved.map((n) => h("span", { class: "chip good" }, `✓ ${n}`))] : []));
+    const blank = () => cName.value.trim() === "" && cTopic.value.trim() === "" && cDetails.value.trim() === "" && cPct.value === "";
+    const save = async () => {
+      cErr.classList.add("hidden");
+      await api(`/visits/${v.id}/coaching`, { method: "POST", body: { name: cName.value, emp_id: cId.value, topic: cTopic.value, details: cDetails.value, pct: cPct.value } });
+      saved.push(cName.value.trim()); toast(`Saved to Coaching: ${cName.value.trim()}`);
+      [cName, cId, cTopic, cDetails, cPct].forEach((x) => (x.value = "")); drawSaved();
+    };
+    const body = h("div", { class: "stack" },
+      h("p", { class: "muted small", style: "margin:0" }, "Record each gap you coached on the spot: who, the topic, what you covered and their verification % after coaching. Each one goes to your Coaching tab; the admin sees it too."),
       h("datalist", { id: "coach-names" }, evaluations.map((e) => h("option", { value: e.staff_name }))),
       h("datalist", { id: "coach-topics" }, [...new Set(evaluations.flatMap((e) => (e.gaps || []).map((g) => g.title)))].map((t) => h("option", { value: t }))),
-      low.length > 0 && h("div", { class: "chips", style: "margin-top:0" }, h("span", { class: "small muted" }, `Needs coaching (below ${WARN}%):`),
+      low.length > 0 && h("div", { class: "chips", style: "margin-top:0" }, h("span", { class: "small muted" }, `Scored below ${WARN}%:`),
         low.map((e) => h("button", { type: "button", class: "chip bad", style: "border:0;cursor:pointer", title: "Fill the form for this person", onclick: () => fill(e) }, `+ ${e.staff_name} · ${pct(e.score, e.max_score)}%`))),
-      h("div", { class: "grid g3" }, h("div", {}, h("label", {}, "Employee name *"), cName), h("div", {}, h("label", {}, "Staff ID"), cId), h("div", {}, h("label", {}, "Coaching topic *"), cTopic)),
-      h("div", { class: "grid g3" }, h("div", { style: "grid-column: span 2" }, h("label", {}, "Coaching given — details"), cDetails), h("div", {}, h("label", {}, "Verification % after coaching *"), cPct)),
-      cErr, h("div", { class: "row", style: "justify-content:flex-end" }, send));
-    const list = coaching.length ? h("div", { class: "table-wrap", style: "margin-bottom:12px" }, h("table", { class: "dtable" }, h("thead", {}, h("tr", {}, ["Employee", "Topic", "Coaching given", "Verification"].map((x) => h("th", {}, x)))),
+      savedList,
+      h("div", { class: "grid g2" }, h("div", {}, h("label", {}, "Employee name *"), cName), h("div", {}, h("label", {}, "Staff ID"), cId)),
+      h("div", {}, h("label", {}, "Coaching topic *"), cTopic),
+      h("div", {}, h("label", {}, "Coaching given · details"), cDetails),
+      h("div", {}, h("label", {}, "Verification % after coaching *"), cPct),
+      cErr);
+    return modal("Needs coaching", body, (close) => {
+      const run = (btn, fn) => async () => { btn.disabled = true; try { await fn(); } catch (ex) { cErr.textContent = ex.message; cErr.classList.remove("hidden"); } btn.disabled = false; };
+      const another = h("button", { class: "btn ghost" }, "Save & add another");
+      const done = h("button", { class: "btn teal" }, "Save & finish visit");
+      another.onclick = run(another, save);
+      done.onclick = run(done, async () => {
+        if (blank() && saved.length) return close(true);          // nothing more typed: just finish
+        await save(); close(true);
+      });
+      return [h("button", { class: "btn ghost", onclick: () => { if (saved.length) renderRoute(); close(null); } }, "Back"), another, done];
+    });
+  };
+  // coaching already recorded for this visit (read-only list)
+  const coachCard = coaching.length ? h("div", { class: "card" }, h("h2", {}, "Needs coaching"),
+    h("p", { class: "muted small", style: "margin:4px 0 12px" }, "Gaps coached on the spot during this visit (also in the Coaching tab)."),
+    h("div", { class: "table-wrap" }, h("table", { class: "dtable" }, h("thead", {}, h("tr", {}, ["Employee", "Topic", "Coaching given", "Verification"].map((x) => h("th", {}, x)))),
       h("tbody", {}, coaching.map((c) => h("tr", { class: "click", onclick: () => (location.hash = "#/m/coaching") }, h("td", {}, h("b", {}, c.name), c.emp_id && h("div", { class: "small muted" }, c.emp_id)), h("td", {}, c.topic || ""), h("td", {}, c.details || ""),
-        h("td", {}, c.pct == null ? h("span", { class: "chip bad" }, "No score") : avgCell(c.pct))))))) : null;
-    if (!form && !list) return null;
-    return h("div", { class: "card" }, h("h2", {}, "Needs coaching"),
-      h("p", { class: "muted small", style: "margin:4px 0 12px" }, mine ? "Coach anyone who needs it on the spot, then record it here: who, the topic, what you covered and their verification % after coaching. It goes straight to your Coaching tab; the admin sees it too." : "Coaching given on the spot during this visit (also in the Coaching tab)."),
-      list, form);
-  })();
+        h("td", {}, c.pct == null ? h("span", { class: "chip bad" }, "No score") : avgCell(c.pct)))))))) : null;
 
   const rows = h("div", { class: "table-wrap" }, evaluations.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Staff", "Position", "Result", ""].map((x) => h("th", {}, x)))),
     h("tbody", {}, evaluations.map((e) => h("tr", { class: "click", onclick: () => (location.hash = `#/eval/${e.id}`) },
