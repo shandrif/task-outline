@@ -1340,7 +1340,9 @@ function render() { if (session.role) renderRoute(); else { LAYOUT = null; $app.
 window.addEventListener("hashchange", () => session.role && renderRoute());
 // ask who is signed in straight away, but draw only once every page script (lms.js, workshop.js, …) has loaded,
 // otherwise refreshing on one of those pages can run before it is defined
-const domReady = new Promise((ok) => (document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", ok, { once: true }) : ok()));
+// (app.js is itself a deferred script, so while it runs the page is already "interactive" but the later scripts have not run yet:
+//  wait for DOMContentLoaded, which fires only after every deferred script has run; "load" is a fallback)
+const domReady = new Promise((ok) => { if (document.readyState === "complete") return ok(); document.addEventListener("DOMContentLoaded", ok, { once: true }); addEventListener("load", ok, { once: true }); });
 api("/me").then((s) => { session = s; }).catch(() => {}).then(() => domReady).then(render);
 
 // ---------- admin: designations (the only place they can be added, renamed or removed) ----------

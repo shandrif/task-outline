@@ -119,7 +119,9 @@ export async function lmsRoutes({ path, method, url, env, session, isAdmin, body
     needAdmin();
     const id = +m[1];
     if (method === "GET") {
-      const q = await env.DB.prepare("SELECT q.*, p.name position FROM lms_quizzes q LEFT JOIN positions p ON p.id=q.position_id WHERE q.id=?").bind(id).first();
+      const q = await env.DB.prepare(`SELECT q.*, p.name position, (SELECT COUNT(*) FROM lms_sessions s WHERE s.quiz_id=q.id) sessions,
+          (SELECT COUNT(*) FROM lms_attempts a JOIN lms_sessions s ON s.id=a.session_id WHERE s.quiz_id=q.id) attempts
+        FROM lms_quizzes q LEFT JOIN positions p ON p.id=q.position_id WHERE q.id=?`).bind(id).first();
       if (!q) throw new HttpError(404, "Quiz not found");
       const qs = (await env.DB.prepare("SELECT * FROM lms_questions WHERE quiz_id=? ORDER BY active DESC, sort, id").bind(id).all()).results.map((x) => ({ ...x, options: JSON.parse(x.options) }));
       return json({ ...q, questions: qs });
@@ -134,12 +136,18 @@ export async function lmsRoutes({ path, method, url, env, session, isAdmin, body
       if (sets.length) await env.DB.prepare(`UPDATE lms_quizzes SET ${sets.join(",")}, updated_at=CURRENT_TIMESTAMP WHERE id=?`).bind(...vals, id).run();
       return json({ ok: true });
     }
-    // delete: only a quiz that was never run; one with results is turned off instead, so no staff results are lost
+    // delete: a quiz that was already run is deleted only with ?with_results=1 (the admin confirmed that its sessions and
+    // staff results go too); everything is removed in one batch, so it is all or nothing
     if (method === "DELETE") {
       const used = await env.DB.prepare("SELECT COUNT(*) n, (SELECT COUNT(*) FROM lms_attempts a JOIN lms_sessions s ON s.id=a.session_id WHERE s.quiz_id=?1) answers FROM lms_sessions WHERE quiz_id=?1").bind(id).first();
-      if (used.n) throw new HttpError(409, `This quiz has been run ${used.n} time${used.n === 1 ? "" : "s"} (${used.answers} staff answer${used.answers === 1 ? "" : "s"}), so it can't be deleted without losing those results. Turn it off instead — trainers stop seeing it and the results stay.`);
-      await env.DB.batch([env.DB.prepare("DELETE FROM lms_questions WHERE quiz_id=?").bind(id), env.DB.prepare("DELETE FROM lms_quizzes WHERE id=?").bind(id)]);
-      return json({ ok: true });
+      if (used.n && url.searchParams.get("with_results") !== "1") throw new HttpError(409, `This quiz has been run ${used.n} time${used.n === 1 ? "" : "s"} (${used.answers} staff answer${used.answers === 1 ? "" : "s"}). Confirm that those results should be deleted too.`);
+      const res = await env.DB.batch([
+        env.DB.prepare("DELETE FROM lms_attempts WHERE session_id IN (SELECT id FROM lms_sessions WHERE quiz_id=?)").bind(id),
+        env.DB.prepare("DELETE FROM lms_sessions WHERE quiz_id=?").bind(id),
+        env.DB.prepare("DELETE FROM lms_questions WHERE quiz_id=?").bind(id),
+        env.DB.prepare("DELETE FROM lms_quizzes WHERE id=?").bind(id)]);
+      if (!res[3].meta.changes) throw new HttpError(404, "Quiz not found");
+      return json({ ok: true, sessions: res[1].meta.changes, answers: res[0].meta.changes });
     }
   }
   if ((m = path.match(/^\/api\/admin\/lms\/quizzes\/(\d+)\/questions$/)) && method === "POST") {

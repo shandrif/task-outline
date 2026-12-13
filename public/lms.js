@@ -149,10 +149,32 @@ async function lmsQuizList(seg) {
       quizzes.length ? h("div", { class: "table-wrap" }, h("table", { class: "dtable" }, h("thead", {}, h("tr", {}, ["Quiz", "Position", "Questions", "Pass mark", "Sessions", "Answers", ""].map((x) => h("th", {}, x)))),
         h("tbody", {}, quizzes.map((q) => h("tr", { class: "click" + (q.active ? "" : " off"), onclick: () => (location.hash = `#/admin/lms/q/${q.id}`) }, h("td", {}, h("b", {}, q.title), !q.active && h("span", { class: "chip bad", style: "margin-left:8px" }, "Off")), h("td", {}, q.position || "Any"),
           h("td", {}, q.questions), h("td", {}, `${q.pass_mark}%`), h("td", {}, q.sessions), h("td", {}, q.attempts), h("td", {}, h("div", { class: "row", style: "flex-wrap:nowrap;justify-content:flex-end" }, h("span", { class: "btn ghost sm" }, "Edit"),
-            h("button", { class: "icon del", title: q.sessions ? "Already run — turn it off instead" : "Delete quiz", "aria-label": `Delete ${q.title}`, onclick: async (e) => { e.stopPropagation();
-              if (!(await confirmBox(`Delete “${q.title}”?`, "The quiz and its questions are removed permanently. A quiz that has already been run can't be deleted (its results are kept) — turn it off instead.", "Delete quiz", true))) return;
-              try { await api(`/admin/lms/quizzes/${q.id}`, { method: "DELETE" }); toast("Quiz deleted"); renderRoute(); } catch (err) { toast(err.message); } } }, "🗑"))))))))
+            h("button", { class: "icon del", title: q.sessions ? "Delete quiz and its results" : "Delete quiz", "aria-label": `Delete ${q.title}`, onclick: async (e) => { e.stopPropagation();
+              if (await lmsDeleteQuiz(q)) renderRoute(); } }, "🗑"))))))))
         : h("p", { class: "muted" }, "No quizzes yet. Create the first one above."))), "#/lms");
+}
+
+// Delete a quiz. If it has been run, the admin is told exactly which results go with it and must confirm;
+// then the quiz, its questions, its sessions and every staff answer are deleted together.
+async function lmsDeleteQuiz(q) {
+  const runs = q.sessions || 0, answers = q.attempts || 0;
+  const text = runs
+    ? h("div", { class: "stack" },
+        h("p", { style: "margin:0" }, "This quiz has results. Deleting it will also permanently delete:"),
+        h("ul", { style: "margin:0;padding-left:20px" }, h("li", {}, `${runs} quiz session${runs === 1 ? "" : "s"} run by trainers`), h("li", {}, `${answers} staff result${answers === 1 ? "" : "s"} (scores and answers)`), h("li", {}, "the quiz and all its questions")),
+        h("p", { style: "margin:0;font-weight:800" }, "This cannot be undone."),
+        h("p", { class: "small muted", style: "margin:0" }, "To keep the results, use “Turn off” in the quiz instead."))
+    : h("p", {}, "The quiz and its questions are removed permanently. It has no results yet.");
+  const ok = await modal(`Delete “${q.title}”?`, text, (close) => [
+    h("button", { class: "btn ghost", onclick: () => close(false) }, "Cancel"),
+    h("button", { class: "btn danger", onclick: () => close(true) }, runs ? "Delete quiz and results" : "Delete quiz"),
+  ]);
+  if (!ok) return false;
+  try {
+    const r = await api(`/admin/lms/quizzes/${q.id}${runs ? "?with_results=1" : ""}`, { method: "DELETE" });
+    toast(r.answers || r.sessions ? `Quiz deleted with ${r.sessions} session${r.sessions === 1 ? "" : "s"} and ${r.answers} result${r.answers === 1 ? "" : "s"}` : "Quiz deleted");
+    return true;
+  } catch (e) { toast(e.message); return false; }
 }
 
 // ---------- admin: one quiz and its questions ----------
@@ -164,10 +186,7 @@ async function lmsQuizEditor(id) {
   const pass = h("input", { type: "number", min: 1, max: 100, value: q.pass_mark });
   const saveQuiz = h("button", { class: "btn ghost sm", onclick: async () => { try { await api(`/admin/lms/quizzes/${id}`, { method: "PATCH", body: { title: t.value, position_id: pos.value || null, pass_mark: +pass.value } }); toast("Quiz saved"); } catch (e) { toast(e.message); } } }, "Save");
   const toggle = h("button", { class: q.active ? "btn danger sm" : "btn teal sm", onclick: async () => { await api(`/admin/lms/quizzes/${id}`, { method: "PATCH", body: { active: !q.active } }); reload(); } }, q.active ? "Turn off" : "Turn on");
-  const del = h("button", { class: "btn danger sm", onclick: async () => {
-    if (!(await confirmBox(`Delete “${q.title}”?`, "The quiz and its questions are removed permanently. A quiz that has already been run can't be deleted (its results are kept) — turn it off instead.", "Delete quiz", true))) return;
-    try { await api(`/admin/lms/quizzes/${id}`, { method: "DELETE" }); toast("Quiz deleted"); location.hash = "#/lms?tab=quizzes"; } catch (e) { toast(e.message); }
-  } }, "Delete quiz");
+  const del = h("button", { class: "btn danger sm", onclick: async () => { if (await lmsDeleteQuiz(q)) location.hash = "#/lms?tab=quizzes"; } }, "Delete quiz");
   // question form (new or edit)
   const qForm = (existing) => {
     const text = h("textarea", { rows: 2, maxlength: 500, placeholder: "Question" }); text.value = existing?.text || "";
