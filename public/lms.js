@@ -54,9 +54,15 @@ async function lmsSessionView(id) {
   const left = s.status === "open" ? Math.max(0, Math.round((Date.parse(s.closes_at.replace(" ", "T") + "Z") - Date.now()) / 60000)) : 0;
   const rows = h("div");
   const drawRows = (list) => rows.replaceChildren(list.length ? h("div", { class: "table-wrap" }, h("table", { class: "dtable" },
-    h("thead", {}, h("tr", {}, ["Time", "Staff", "Employee ID", "Position", "Score", ""].map((x) => h("th", {}, x)))),
-    h("tbody", {}, list.map((a) => h("tr", {}, h("td", {}, fmtDateTime(a.submitted_at)), h("td", {}, h("b", {}, a.staff_name)), h("td", {}, a.emp_id), h("td", {}, a.position || "—"), h("td", {}, `${a.score}/${a.total} · `, lmsPct(a.pct)), h("td", {}, passChip(a)))))))
+    h("thead", {}, h("tr", {}, ["Time", "Staff", "Employee ID", "Position", "Score", "", ""].map((x) => h("th", {}, x)))),
+    h("tbody", {}, list.map((a) => h("tr", {}, h("td", {}, fmtDateTime(a.submitted_at)), h("td", {}, h("b", {}, a.staff_name)), h("td", {}, a.emp_id), h("td", {}, a.position || "—"), h("td", {}, `${a.score}/${a.total} · `, lmsPct(a.pct)), h("td", {}, passChip(a)),
+      h("td", { style: "text-align:right" }, h("button", { class: "icon del", title: "Delete this result", "aria-label": `Delete the result of ${a.staff_name}`, onclick: () => delAttempt(a) }, "🗑")))))))
     : h("p", { class: "muted" }, s.status === "open" ? "Waiting for the first answers… this list updates by itself." : "Nobody answered in this session."));
+  // delete one person's result (the trainer who ran the session, or the admin); the quiz and the other results stay
+  const delAttempt = async (a) => {
+    if (!(await confirmBox(`Delete ${a.staff_name}’s result?`, `${a.staff_name} (${a.emp_id}) · ${a.score}/${a.total} · ${a.pct}%. This result is removed permanently from this session and from all reports.${s.status === "open" ? " While the session is open, they can scan the QR code and answer again." : ""}`, "Delete result", true))) return;
+    try { await api(`/lms/attempts/${a.id}`, { method: "DELETE" }); toast(`Result deleted: ${a.staff_name}`); renderRoute(); } catch (e) { toast(e.message); }
+  };
   // the three numbers above the results, worked out from the answers so they stay right as new ones arrive
   const kCount = h("div", { class: "v" }), kAvg = h("div", { class: "v" }), kPass = h("div", { class: "v" });
   const drawKpis = (list) => { kCount.textContent = list.length; kAvg.textContent = list.length ? `${Math.round((10 * list.reduce((n, a) => n + a.pct, 0)) / list.length) / 10}%` : "—"; kPass.textContent = `${list.filter((a) => a.passed).length}/${list.length}`; };

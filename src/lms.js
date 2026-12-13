@@ -218,6 +218,13 @@ export async function lmsRoutes({ path, method, url, env, session, isAdmin, body
         questionStats: questionStats([{ ...s, questions }], attempts) });
     }
   }
+  // delete one staff member's result: the trainer who ran the session, or the admin (the quiz itself stays)
+  if ((m = path.match(/^\/api\/lms\/attempts\/(\d+)$/)) && method === "DELETE") {
+    const a = await env.DB.prepare("SELECT a.id, ls.trainer_id FROM lms_attempts a JOIN lms_sessions ls ON ls.id=a.session_id WHERE a.id=?").bind(+m[1]).first();
+    if (!a || (!isAdmin && a.trainer_id !== session.trainer.id)) throw new HttpError(404, "Result not found");
+    await env.DB.prepare("DELETE FROM lms_attempts WHERE id=?").bind(a.id).run();
+    return json({ ok: true });
+  }
   // all results in the period: trainers get their own, the admin gets everyone's (for the LMS dashboard and the reports)
   if (path === "/api/lms/results" && method === "GET") {
     const owner = isAdmin ? null : session.trainer.id;
