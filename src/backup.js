@@ -62,7 +62,7 @@ export async function backupFileRoute(path, env) {
 
 const LABEL = { stores: "Stores", trainers: "Trainers", visits: "Visits", evaluations: "Verifications", eval_sections: "Verification topic scores",
   sv_reports: "Store visit reports", sv_emails: "Emails sent", records: "Coaching & records", workshop_entries: "Workshop", positions: "Positions",
-  sections: "Topics", items: "Questions", npd_products: "NPD products", branch_emails: "Branch emails", email_book: "Email suggestions", sync_log: "Sync log" };
+  sections: "Topics", items: "Questions", npd_products: "NPD products", branch_emails: "Branch emails", email_book: "Email suggestions", sync_log: "Sync log", lms_reminders: "LMS reminder emails" };
 
 export async function emailBackup(env, why = "nightly", origin = env.APP_URL) {
   const to = String(env.BACKUP_TO || "").trim();

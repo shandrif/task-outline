@@ -161,7 +161,8 @@ export async function svEmailRoutes({ path, method, env, session, isAdmin, body,
   if (!env.BREVO_API_KEY || !env.MAIL_FROM) throw new HttpError(503, "Email sending is not set up yet. Ask the admin to add the Brevo key.");
 
   const [today, recent] = await env.DB.batch([
-    env.DB.prepare("SELECT COALESCE(SUM(recipients),0) n FROM sv_emails WHERE status='sent' AND sent_at >= date('now')"),
+    // the daily allowance is shared with LMS reminder emails
+    env.DB.prepare("SELECT COALESCE(SUM(recipients),0) + (SELECT COUNT(*) FROM lms_reminders WHERE status='sent' AND sent_at >= date('now')) n FROM sv_emails WHERE status='sent' AND sent_at >= date('now')"),
     env.DB.prepare("SELECT COUNT(*) n FROM sv_emails WHERE report_id=? AND status='sent' AND to_email=? AND sent_at >= datetime('now','-60 seconds')").bind(id, to),
   ]);
   if (recent.results[0].n) throw new HttpError(409, "This report was just sent to that address. Wait a minute before sending it again.");

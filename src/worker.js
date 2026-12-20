@@ -6,6 +6,7 @@ import { workshopRoutes } from "./workshop.js";
 import { emailBackup, backupFileRoute } from "./backup.js";
 import * as Desig from "./designations.js";
 import { lmsPublic, lmsRoutes } from "./lms.js";
+import { lmsReminderRoutes } from "./lms-remind.js";
 
 const COOKIE = "hm_session";
 const SESSION_TTL = 60 * 60 * 12; // admin: 12 h
@@ -528,6 +529,7 @@ async function handle(request, env, ctx) {
   }
 
   // --- LMS quizzes (admin writes them, trainers run them by QR code) ---
+  if (path === "/api/lms-reminders" || path === "/api/lms-reminders/preview") { const r = await lmsReminderRoutes({ path, method, env, isAdmin, body, bad, HttpError, json, str }); if (r) return r; throw new HttpError(404, "Not found"); }
   if (path.startsWith("/api/lms/") || path.startsWith("/api/admin/lms/")) { const r = await lmsRoutes({ path, method, url, env, session, isAdmin, body, bad, HttpError, json, str, from, to }); if (r) return r; throw new HttpError(404, "Not found"); }
   // --- workshop / projects (own table; not part of any dashboard) ---
   if (path === "/api/workshop" || path.startsWith("/api/workshop/")) return workshopRoutes({ path, method, url, env, session, isAdmin, body, bad, HttpError, json, str });

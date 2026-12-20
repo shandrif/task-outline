@@ -113,6 +113,16 @@ function lxDashboard(X) {
   const follow = R.filter((r) => !r.completed).sort((a, b) => (b.overdue - a.overdue) || a.progress - b.progress || a.user.localeCompare(b.user));
   const copyEmails = (list, what) => { const t = list.map((r) => r.email).filter(Boolean).join("; "); navigator.clipboard?.writeText(t).then(() => toast(`${list.filter((r) => r.email).length} ${what} emails copied`), () => toast("Could not copy")); };
 
+  // admin: reminder emails (who was reminded lately is filled in once the server answers)
+  const admin = session.role === "admin";
+  const remindedCell = new Map();   // email -> cell
+  const remindBtn = admin && follow.some((r) => r.email) && h("button", { class: "btn teal sm", disabled: true }, "Send reminder email");
+  if (admin) api("/lms-reminders").then((info) => {
+    const last = new Map(info.recent.map((x) => [x.email, x]));
+    for (const [email, cell] of remindedCell) { const x = last.get(email); if (x) cell.replaceChildren(h("span", { class: "chip", title: `${x.n} reminder${x.n === 1 ? "" : "s"} in the last 30 days` }, `Reminded ${fmtDate(String(x.last).slice(0, 10))}`)); }
+    if (remindBtn) { remindBtn.disabled = false; remindBtn.onclick = () => lxRemind(X, follow, overdue, info, last); }
+  }).catch(() => remindBtn && (remindBtn.title = "Could not check the email settings"));
+  const remCell = (r) => { const c = h("td", {}); if (r.email) remindedCell.set(r.email.toLowerCase(), c); return c; };
   const statusChip = (r) => h("span", { class: `chip ${r.completed ? "good" : r.progress > 0 ? "warn" : "bad"}` }, r.status);
   const progCell = (r) => h("div", { class: "lx-prog" }, h("div", { class: "lx-track" }, h("i", { style: `width:${r.progress}%;background:${r.completed ? lxColor("Completed") : r.progress > 0 ? lxColor("In Progress") : lxColor("Not Started")}` })), h("span", {}, `${r.progress}%`));
   const dueCell = (r) => (r.due ? h("span", { class: r.overdue ? "lx-over" : "" }, fmtDate(r.due.toISOString().slice(0, 10)), r.overdue && h("div", { class: "small" }, `${Math.floor((today - r.due) / 864e5)} day${Math.floor((today - r.due) / 864e5) === 1 ? "" : "s"} overdue`)) : "—");
@@ -139,12 +149,81 @@ function lxDashboard(X) {
       h("div", { class: "row spread" }, h("h2", {}, `Needs follow-up (${follow.length})`),
         follow.length > 0 && h("div", { class: "row" },
           overdue.length > 0 && h("button", { class: "btn ghost sm", onclick: () => copyEmails(overdue, "overdue") }, `Copy ${overdue.length} overdue emails`),
-          h("button", { class: "btn ghost sm", onclick: () => copyEmails(follow, "not-finished") }, `Copy all ${follow.length} emails`))),
+          h("button", { class: "btn ghost sm", onclick: () => copyEmails(follow, "not-finished") }, `Copy all ${follow.length} emails`), remindBtn)),
       h("p", { class: "muted small", style: "margin:4px 0 10px" }, follow.length ? `Everyone who has not finished${overdue.length ? `, overdue first (${overdue.length} past the due date)` : ""}${soon.length ? ` · ${soon.length} due within 7 days` : ""}. Copy the emails to send a reminder.` : "Everyone has finished. 🎉"),
-      follow.length > 0 && h("div", { class: "table-wrap", style: "max-height:420px;overflow:auto" }, h("table", { class: "dtable" }, h("thead", {}, h("tr", {}, ["Learner", "Department", "Status", "Progress", "Due date"].map((x) => h("th", {}, x)))),
-        h("tbody", {}, follow.map((r) => h("tr", {}, h("td", {}, h("b", {}, r.user), h("div", { class: "small muted" }, r.email)), h("td", {}, r.dept), h("td", {}, statusChip(r)), h("td", {}, progCell(r)), h("td", {}, dueCell(r)))))))),
+      follow.length > 0 && h("div", { class: "table-wrap", style: "max-height:420px;overflow:auto" }, h("table", { class: "dtable" }, h("thead", {}, h("tr", {}, ["Learner", "Department", "Status", "Progress", "Due date", ...(admin ? ["Reminder"] : [])].map((x) => h("th", {}, x)))),
+        h("tbody", {}, follow.map((r) => h("tr", {}, h("td", {}, h("b", {}, r.user), h("div", { class: "small muted" }, r.email)), h("td", {}, r.dept), h("td", {}, statusChip(r)), h("td", {}, progCell(r)), h("td", {}, dueCell(r)), admin && remCell(r))))))),
     h("div", { class: "card" }, h("h2", {}, "All learners"), h("p", { class: "muted small", style: "margin:4px 0 10px" }, "Search, filter by status, department or due state, and sort any column."), learners.el));
 }
+
+// ---------- reminder emails (admin) ----------
+async function lxRemind(X, follow, overdue, info, last) {
+  if (!info.configured) return toast("Email sending is not set up on this site (no Brevo key).");
+  const courses = [...new Set(X.rows.map((r) => r.course).filter(Boolean))];
+  const withEmail = (list) => list.filter((r) => r.email);
+  let who = overdue.length ? "overdue" : "all";
+  const weekAgo = Date.now() - 7 * 864e5;
+  const recentlyReminded = (r) => { const x = last.get(r.email.toLowerCase()); return x && Date.parse(String(x.last).replace(" ", "T") + "Z") >= weekAgo; };
+  const course = h("input", { type: "text", maxlength: 120, placeholder: "e.g. Food Safety Basics (optional)", value: courses.length === 1 ? courses[0] : "" });
+  const link = h("input", { type: "url", maxlength: 300, placeholder: "https://… (optional: adds an “Open the LMS” button)" });
+  const note = h("textarea", { rows: 3, maxlength: 600, placeholder: "Optional message, e.g. Please finish by Thursday. Your area manager will follow up." });
+  const skip = h("input", { type: "checkbox", checked: true });
+  const count = h("b"), skipInfo = h("span", { class: "small muted" });
+  const list = () => withEmail(who === "overdue" ? overdue : follow).filter((r) => !(skip.checked && recentlyReminded(r)));
+  const preview = h("div", { class: "lx-preview" });
+  const sendBtn = h("button", { class: "btn teal" });
+  const refresh = () => {
+    const n = list().length, base = withEmail(who === "overdue" ? overdue : follow), skipped = base.filter(recentlyReminded).length;
+    count.textContent = n; skipInfo.textContent = skipped ? `(${skipped} reminded in the last 7 days)` : "";
+    sendBtn.textContent = `Send to ${n}`; sendBtn.disabled = !n || n > info.left;
+  };
+  const showPreview = async () => {
+    const r = list()[0] || withEmail(follow)[0];
+    if (!r) return preview.replaceChildren();
+    try {
+      const p = await api("/lms-reminders/preview", { method: "POST", body: { course: course.value, link: link.value, note: note.value, learner: lxPayload(r) } });
+      const fr = h("iframe", { class: "lx-frame", title: "Email preview", sandbox: "" }); fr.srcdoc = p.html;
+      preview.replaceChildren(h("div", { class: "small muted", style: "margin-bottom:6px" }, `Preview for ${r.user} · subject: “${info.redirect ? `[TEST · for ${r.email.toLowerCase()}] ` : ""}${p.subject}”`), fr);
+    } catch (e) { preview.replaceChildren(h("p", { class: "err" }, e.message)); }
+  };
+  const whoBtns = h("div", { class: "seg2" }, [["overdue", `Overdue (${withEmail(overdue).length})`], ["all", `All not finished (${withEmail(follow).length})`]].map(([k, l]) =>
+    h("button", { type: "button", class: who === k ? "on" : "", disabled: k === "overdue" && !overdue.length, onclick: (e) => { who = k; whoBtns.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b === e.currentTarget)); refresh(); showPreview(); } }, l)));
+  skip.addEventListener("change", refresh);
+  let t; [course, link, note].forEach((x) => x.addEventListener("input", () => { clearTimeout(t); t = setTimeout(showPreview, 500); }));
+  const status = h("div", { class: "stack" });
+  const body = h("div", { class: "stack" },
+    info.redirect && h("div", { class: "notice", style: "margin:0" }, `Test site: every reminder goes to ${info.redirect}, not to the learners.`),
+    h("div", {}, h("label", {}, "Send to"), whoBtns),
+    h("label", { class: "row", style: "font-weight:700;gap:8px" }, skip, "Skip people reminded in the last 7 days", skipInfo),
+    h("div", {}, h("label", {}, "Course name"), course),
+    h("div", {}, h("label", {}, "LMS link"), link),
+    h("div", {}, h("label", {}, "Message"), note),
+    preview,
+    h("p", { class: "small muted", style: "margin:0" }, h("span", {}, "Recipients: "), count, ` · ${info.left} emails left today (shared with store visit emails). Each person gets their own email with their progress and due date; nobody sees the other addresses.`),
+    status);
+  refresh(); showPreview();
+  await modal("Send reminder email", body, (close) => {
+    sendBtn.onclick = async () => {
+      const L = list(); if (!L.length) return;
+      if (!(await confirmBox(`Send ${L.length} reminder email${L.length === 1 ? "" : "s"}?`, info.redirect ? `Test site: all ${L.length} go to ${info.redirect}.` : `Each of the ${L.length} learners gets one email at their LMS address.`, "Send"))) return;
+      sendBtn.disabled = true;
+      const tally = { sent: 0, failed: 0, skipped: 0 }, errs = [];
+      for (let i = 0; i < L.length; i += 40) {
+        status.replaceChildren(h("p", { class: "small", style: "margin:0" }, `Sending ${Math.min(i + 40, L.length)} of ${L.length}…`));
+        try {
+          const r = await api("/lms-reminders", { method: "POST", body: { course: course.value, link: link.value, note: note.value, learners: L.slice(i, i + 40).map(lxPayload) } });
+          for (const x of r.results) { tally[x.status]++; if (x.status === "failed") errs.push(`${x.email}: ${x.error}`); }
+        } catch (e) { errs.push(e.message); break; }
+      }
+      status.replaceChildren(h("div", { class: "notice", style: "margin:0" }, `Sent ${tally.sent}${tally.skipped ? ` · skipped ${tally.skipped} (reminded in the last 20 hours)` : ""}${tally.failed ? ` · ${tally.failed} failed` : ""}.`),
+        ...errs.slice(0, 8).map((e) => h("p", { class: "err small", style: "margin:0" }, e)));
+      toast(`Reminders sent: ${tally.sent}`);
+      sendBtn.textContent = "Done"; sendBtn.disabled = false; sendBtn.onclick = () => { close(true); renderRoute(); };
+    };
+    return [h("button", { class: "btn ghost", onclick: () => { close(false); renderRoute(); } }, "Close"), sendBtn];
+  });
+}
+const lxPayload = (r) => ({ email: r.email, name: r.user, status: r.status, progress: r.progress, done: r.done, total: r.total, due: r.due ? ymd(r.due) : "" });
 
 function lxReport(X) {
   const R = X.rows, n = R.length, done = R.filter((r) => r.completed).length, over = R.filter((r) => r.overdue).length;
