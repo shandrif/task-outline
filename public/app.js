@@ -163,6 +163,7 @@ const SIDE_ICONS = {
   "#/home": '<rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/>',
   "#/m/onboarding": '<circle cx="10" cy="8.5" r="3.4"/><path d="M3.8 19.5c.9-3.4 3.3-5 6.2-5s5.3 1.6 6.2 5"/><path d="M18 7.5v6M15 10.5h6"/>',
   "#/lms": '<circle cx="12" cy="9" r="5"/><path d="m9.7 8.9 1.6 1.6 3-3.1"/><path d="M8.8 13.2 7.5 20.5l4.5-2.4 4.5 2.4-1.3-7.3"/>',
+  "#/learning": '<path d="M3 8.5 12 4l9 4.5-9 4.5-9-4.5Z"/><path d="M7 10.6v4.6c1.4 1.4 3 2 5 2s3.6-.6 5-2v-4.6"/><path d="M21 8.5v5"/>',
   "#/m/npd": '<path d="M9.5 4h5"/><path d="M10.5 4v5.3L5.7 17.6A2 2 0 0 0 7.4 20.6h9.2a2 2 0 0 0 1.7-3L13.5 9.3V4"/><path d="M8.5 15h7"/>',
   verify: '<rect x="5" y="4.5" width="14" height="16" rx="2.5"/><path d="M9 4.5h6V7H9z"/><path d="m8.8 13.2 2.2 2.2 4.2-4.4"/>',
   "#/sv": '<path d="M12 21s6.5-5.6 6.5-11a6.5 6.5 0 0 0-13 0c0 5.4 6.5 11 6.5 11Z"/><circle cx="12" cy="10" r="2.4"/>',
@@ -175,7 +176,7 @@ const sideIcon = (key) => { const s = h("span", { class: "side-ico", "aria-hidde
 // so the sidebar never redraws or flashes. The highlight moves the moment a link is clicked (before the data arrives).
 let LAYOUT = null;
 const verifyHref = () => (session.role === "admin" ? "#/admin" : "#/verify");
-const sideLinks = () => [["#/home", "Dashboard"], ["#/m/onboarding", "Onboarding"], ["#/lms", "Certification"], ["#/m/npd", "NPD"], [verifyHref(), "Verification"], ["#/sv", "Store visit"], ["#/m/coaching", "Coaching"], ["#/m/development", "People dev"], ["#/workshop", "Workshop"]];
+const sideLinks = () => [["#/home", "Dashboard"], ["#/m/onboarding", "Onboarding"], ["#/lms", "Certification"], ...(session.features?.lmsUpload ? [["#/learning", "LMS"]] : []), ["#/m/npd", "NPD"], [verifyHref(), "Verification"], ["#/sv", "Store visit"], ["#/m/coaching", "Coaching"], ["#/m/development", "People dev"], ["#/workshop", "Workshop"]];
 // which sidebar item a page belongs to
 function navIndexFor(active) {
   if (!active || active === "#/") active = "#/verify";
@@ -1307,6 +1308,7 @@ async function renderRouteInner(seq = routeSeq) {
     else if ((m = path.match(/^\/sv\/(\d+)\/edit$/))) view = await svForm(m[1]);
     else if ((m = path.match(/^\/sv\/(\d+)$/))) view = await svView(m[1]);
     else if (path === "/lms") view = await lmsView(query);
+    else if (path === "/learning" && session.features?.lmsUpload) view = await learningView();
     else if ((m = path.match(/^\/lms\/s\/(\d+)$/))) view = await lmsSessionView(m[1]);
     else if ((m = path.match(/^\/admin\/lms\/q\/(\d+)$/)) && session.role === "admin") view = await lmsQuizEditor(m[1]);
     else if (session.role === "admin") {

@@ -641,3 +641,17 @@ tr.cv-cold > td { color: var(--muted); }
 .lms-right { font-weight: 800; color: var(--good); }
 /* an error box with no message takes no space */
 .err:empty { display: none; }
+
+/* LMS (course enrollments upload) */
+.lx-drop { display: grid; justify-items: center; gap: 6px; padding: 34px 16px; border: 2px dashed var(--line); border-radius: 16px; background: rgba(255,255,255,.5); cursor: pointer; text-align: center; transition: border-color 140ms ease, background 140ms ease; }
+.lx-drop:hover, .lx-drop:focus-visible, .lx-drop.over { border-color: var(--good); background: rgba(43,138,116,.07); outline: none; }
+.lx-drop.busy { opacity: .6; pointer-events: none; }
+.lx-ico { font-size: 30px; line-height: 1; color: var(--good); }
+.lx-stack { display: flex; height: 30px; border-radius: 9px; overflow: hidden; background: var(--line); }
+.lx-stack i { display: flex; align-items: center; justify-content: center; color: #fff; font-style: normal; font-weight: 800; font-size: 13px; }
+.lx-prog { display: flex; align-items: center; gap: 8px; min-width: 120px; }
+.lx-track { flex: 1; height: 8px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.lx-track i { display: block; height: 100%; border-radius: 99px; }
+.lx-prog span { font-weight: 800; font-size: 13px; min-width: 38px; text-align: right; }
+.lx-over { color: var(--bad); font-weight: 800; }
+.kpi.lx-bad .v { color: var(--bad); }

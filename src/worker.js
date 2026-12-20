@@ -445,7 +445,8 @@ async function handle(request, env, ctx) {
   if (path === "/api/logout" && method === "POST") return json({ ok: true }, 200, { "set-cookie": cookieHeader(request, "", 0) });
 
   const session = await readSession(env, request);
-  if (path === "/api/me") return json(session ? { role: session.role, trainer: session.trainer || null } : { role: null });
+  // features: switches set per Worker (LMS_UPLOAD=1 turns on the LMS upload tab; it is on for the test site only until approved)
+  if (path === "/api/me") return json(session ? { role: session.role, trainer: session.trainer || null, features: { lmsUpload: env.LMS_UPLOAD === "1" } } : { role: null });
   if (!session) throw new HttpError(401, "Please sign in");
   const isAdmin = session.role === "admin";
   const needAdmin = () => { if (!isAdmin) throw new HttpError(403, "Admin only"); };
