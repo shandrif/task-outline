@@ -656,3 +656,13 @@ tr.cv-cold > td { color: var(--muted); }
 .lx-over { color: var(--bad); font-weight: 800; }
 .kpi.lx-bad .v { color: var(--bad); }
 .lx-frame { width: 100%; height: 360px; border: 1px solid var(--line); border-radius: 12px; background: #F5EDE3; }
+.lx-staged { display: grid; gap: 10px; }
+.lx-srow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 12px; align-items: end; padding: 12px; border: 1.5px solid var(--line); border-radius: 14px; background: rgba(255,255,255,.55); }
+.lx-file { display: grid; gap: 2px; min-height: 44px; padding: 8px 12px; border-radius: 10px; background: rgba(132,198,178,.18); overflow-wrap: anywhere; }
+.lx-file.bad { background: rgba(194,86,74,.12); color: #8d3329; }
+@media (max-width: 640px) { .lx-srow { grid-template-columns: minmax(0, 1fr) auto; } .lx-srow > :nth-child(2) { grid-column: 1; grid-row: 2; } .lx-srow > .icon { grid-row: 1; grid-column: 2; } }
+.lx-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 16px; }
+.lx-tabs button { border: 1.5px solid var(--line); background: var(--card); border-radius: 999px; padding: 7px 14px; font-weight: 700; font-size: 14px; cursor: pointer; color: var(--ink); }
+.lx-tabs button.on { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td, tr.clickable:focus-visible td { background: rgba(132,198,178,.15); }

@@ -48,7 +48,7 @@ const cleanOpts = (b, str) => {
 };
 const cleanLearner = (x) => ({ email: String(x?.email ?? "").trim().toLowerCase(), name: String(x?.name ?? "").trim().slice(0, 120), status: String(x?.status ?? "").trim().slice(0, 30),
   progress: Number.isFinite(+x?.progress) ? Math.max(0, Math.min(100, +x.progress)) : 0, done: Math.max(0, Math.floor(+x?.done || 0)), total: Math.max(0, Math.floor(+x?.total || 0)),
-  due: /^\d{4}-\d{2}-\d{2}$/.test(String(x?.due ?? "")) ? x.due : "" });
+  due: /^\d{4}-\d{2}-\d{2}$/.test(String(x?.due ?? "")) ? x.due : "", course: String(x?.course ?? "").trim().slice(0, 120) });
 
 async function usedToday(env) {
   const r = await env.DB.batch([
@@ -62,31 +62,35 @@ export async function lmsReminderRoutes({ path, method, env, isAdmin, body, bad,
   if (!isAdmin) throw new HttpError(403, "Only the admin can send LMS reminders");
   const redirect = String(env.REMINDER_REDIRECT || "").trim().toLowerCase();
   if (path === "/api/lms-reminders" && method === "GET") {
-    const rows = (await env.DB.prepare("SELECT email, MAX(sent_at) last, COUNT(*) n FROM lms_reminders WHERE status='sent' AND sent_at >= datetime('now','-30 days') GROUP BY email").all()).results;
+    const rows = (await env.DB.prepare("SELECT email, COALESCE(course,'') course, MAX(sent_at) last, COUNT(*) n FROM lms_reminders WHERE status='sent' AND sent_at >= datetime('now','-30 days') GROUP BY email, COALESCE(course,'')").all()).results;
     const used = await usedToday(env);
     return json({ configured: !!(env.BREVO_API_KEY && env.MAIL_FROM), redirect: redirect || null, left: Math.max(0, DAILY - used), recent: rows });
   }
   if (path === "/api/lms-reminders/preview" && method === "POST") {
     const b = await body(); let o; try { o = cleanOpts(b, str); } catch (e) { throw bad(e.message); }
-    const mail = reminderEmail(cleanLearner(b.learner), { ...o, senderName: "HM Training Division" });
+    const L = cleanLearner(b.learner);
+    const mail = reminderEmail(L, { ...o, course: L.course || o.course, senderName: "HM Training Division" });
     return json({ subject: mail.subject, html: mail.html });
   }
   if (path === "/api/lms-reminders" && method === "POST") {
     const b = await body(); let o; try { o = cleanOpts(b, str); } catch (e) { throw bad(e.message); }
-    const seen = new Set();
-    const list = (Array.isArray(b.learners) ? b.learners : []).map(cleanLearner).filter((l) => EMAIL.test(l.email) && !seen.has(l.email) && seen.add(l.email));
+    // one email per person per course (a learner's own course title wins over the shared one)
+    const seen = new Set(), key = (l) => `${l.email}\n${l.course.toLowerCase()}`;
+    const list = (Array.isArray(b.learners) ? b.learners : []).map(cleanLearner).map((l) => ({ ...l, course: l.course || o.course }))
+      .filter((l) => EMAIL.test(l.email) && !seen.has(key(l)) && seen.add(key(l)));
     if (!list.length) throw bad("No valid email addresses to send to");
     if (list.length > PER_REQUEST) throw bad(`Send at most ${PER_REQUEST} at a time`);
     if (!env.BREVO_API_KEY || !env.MAIL_FROM) throw new HttpError(503, "Email sending is not set up on this site (no Brevo key).");
     if (redirect && !EMAIL.test(redirect)) throw new HttpError(503, "REMINDER_REDIRECT is not a valid email address");
     const left = DAILY - (await usedToday(env));
     if (list.length > left) throw new HttpError(429, left > 0 ? `Only ${left} more emails can be sent today (the allowance resets at 3:00 Saudi time). Send fewer, or the rest tomorrow.` : "Today’s email allowance is used up. Please send the reminders tomorrow (the allowance resets at 3:00 Saudi time).");
-    // not the same person twice within 20 hours
-    const recent = new Set((await env.DB.prepare(`SELECT DISTINCT email FROM lms_reminders WHERE status='sent' AND sent_at >= datetime('now','-20 hours') AND email IN (${list.map(() => "?").join(",")})`).bind(...list.map((l) => l.email)).all()).results.map((r) => r.email));
+    // not the same person for the same course twice within 20 hours
+    const emails = [...new Set(list.map((l) => l.email))];
+    const recent = new Set((await env.DB.prepare(`SELECT DISTINCT email, LOWER(COALESCE(course,'')) course FROM lms_reminders WHERE status='sent' AND sent_at >= datetime('now','-20 hours') AND email IN (${emails.map(() => "?").join(",")})`).bind(...emails).all()).results.map((r) => `${r.email}\n${r.course}`));
     const results = [], stmts = [];
     for (const l of list) {
-      if (recent.has(l.email)) { results.push({ email: l.email, status: "skipped", reason: "already reminded in the last 20 hours" }); continue; }
-      const mail = reminderEmail(l, { ...o, senderName: "HM Training Division" });
+      if (recent.has(key(l))) { results.push({ email: l.email, course: l.course, status: "skipped", reason: "already reminded for this course in the last 20 hours" }); continue; }
+      const mail = reminderEmail(l, { ...o, course: l.course, senderName: "HM Training Division" });
       const to = redirect || l.email;
       let status = "sent", messageId = null, error = null;
       try {
@@ -98,9 +102,9 @@ export async function lmsReminderRoutes({ path, method, env, isAdmin, body, bad,
         const out = await res.json().catch(() => ({}));
         if (res.ok) messageId = out.messageId || null; else { status = "failed"; error = `${res.status} ${out.code || ""} ${out.message || ""}`.trim().slice(0, 300); }
       } catch (e) { status = "failed"; error = String(e?.message || e).slice(0, 300); }
-      results.push({ email: l.email, status, error });
+      results.push({ email: l.email, course: l.course, status, error });
       stmts.push(env.DB.prepare("INSERT INTO lms_reminders (email,name,status,progress,due_date,course,delivered_to,message_id,error,sent_by_name) VALUES (?,?,?,?,?,?,?,?,?,?)")
-        .bind(l.email, l.name || null, status, l.progress, l.due || null, o.course || null, to, messageId, error, "Admin"));
+        .bind(l.email, l.name || null, status, l.progress, l.due || null, l.course || null, to, messageId, error, "Admin"));
     }
     if (stmts.length) await env.DB.batch(stmts);
     return json({ results, redirect: redirect || null });
