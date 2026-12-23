@@ -537,7 +537,7 @@ async function visitView(id) {
       h("div", { class: "kpi" }, h("div", { class: "v" }, fmtPct(avg)), h("div", { class: "l" }, "Average score in this visit")),
       h("div", { class: "kpi tank" }, h("div", { class: "v" }, v.drafts || 0), h("div", { class: "l" }, "Unsubmitted evaluations"))),
     h("div", { class: "card" }, h("h2", {}, "Staff evaluated in this visit"), rows),
-    canWork && h("div", { class: "card" }, h("h2", {}, "Evaluate a staff member"), h("p", { class: "muted small", style: "margin:4px 0 14px" }, "Pick their position — the questions match it. You can evaluate as many people as you need."), addForm),
+    canWork && h("div", { class: "card", id: "add-staff" }, h("h2", {}, submitted.length ? "Evaluate another staff member" : "Evaluate a staff member"), h("p", { class: "muted small", style: "margin:4px 0 14px" }, "Pick their position — the questions match it. You can evaluate as many people as you need."), addForm),
     h("div", { class: "card" }, h("h2", {}, "Visit notes"),
       h("div", { class: "stack", style: "margin-top:10px" }, notes,
         h("label", { class: "row", style: "font-weight:700" }, fu, "Follow-up needed", fuDate),
@@ -792,7 +792,7 @@ function evalResult(ev) {
     h("div", { class: "grid g2", style: "margin-top:16px" },
       h("div", { class: "card", style: "margin:0" }, h("h2", {}, "Needs coaching"), h("p", { class: "muted small" }, "Tasks marked “Performed: No”."), list(gaps)),
       h("div", { class: "card", style: "margin:0" }, h("h2", {}, "Training gaps"), h("p", { class: "muted small" }, "Tasks marked “Received training: No”."), list(untrained))),
-    !isAdmin && ev.visit_status === "open" && h("div", { class: "row", style: "justify-content:flex-end;margin-top:16px" }, h("a", { class: "btn teal", href: visitHref }, "Evaluate another staff member"))),
+    !isAdmin && ev.visit_status === "open" && h("div", { class: "row", style: "justify-content:flex-end;margin-top:16px" }, h("a", { class: "btn teal", href: `${visitHref}?next=1` }, "Evaluate another staff member"))),
     isAdmin ? "#/admin/visits" : "#/");
 }
 
@@ -1359,6 +1359,7 @@ async function renderRouteInner(seq = routeSeq) {
   if (seq !== routeSeq) return;                                                  // a newer click won: drop this result
   if ($app.firstChild !== view) $app.replaceChildren(view);                     // the layout stays mounted between pages
   window.scrollTo(0, 0);
+  if (query.has("next")) document.getElementById("add-staff")?.scrollIntoView({ block: "start" });   // straight to the form for the next staff member
 }
 
 function render() { if (session.role) renderRoute(); else { LAYOUT = null; $app.replaceChildren(loginView()); } }

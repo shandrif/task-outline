@@ -71,4 +71,4 @@ A scheduled Claude task runs every **Sunday at 06:56 Riyadh time**. It reads two
 
 ## Coaching from an evaluation
 
-After submitting an evaluation the trainer is asked whether the person needs coaching. Yes creates a coaching record (in progress = no % yet) with the evaluation's gaps as a checklist (`#/coaching/:id`, `/api/coaching`). Finishing it sets the verification % = (tasks performed + gaps fixed) / all tasks. After No, it can still be started from the evaluation result.
+After submitting an evaluation the trainer is asked whether the person needs coaching. Yes creates a coaching record (in progress = no % yet) with the evaluation's gaps as a checklist (`#/coaching/:id`, `/api/coaching`). Finishing it sets the verification % = (tasks performed + gaps fixed) / all tasks. After No, it can still be started from the evaluation result. While the store visit is open, finishing the coaching returns to that visit, at the form for the next staff member.

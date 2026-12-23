@@ -214,6 +214,8 @@ async function coachingView(id) {
   const r = await api(`/coaching/${id}`);
   const open = r.pct == null, done = new Set(r.done), gaps = new Set(r.gaps);
   const before = pct(r.score, r.max);
+  // during an open store visit the coaching is a step of Verification: finishing it returns to the visit for the next staff member
+  const inVisit = session.role === "trainer" && r.visit_status === "open", nextHref = `#/visit/${r.visit_id}?next=1`;
   const state = h("span", { class: "savestate", "aria-live": "polite" }, open ? "All changes saved" : "");
   const after = h("div", { class: "v" }), count = h("div", { class: "v" });
   const notes = h("textarea", { rows: 4, maxlength: 2000, disabled: !open, value: r.details || "", placeholder: "What was coached, and what to follow up on (optional)", oninput: () => changed() });
@@ -237,11 +239,11 @@ async function coachingView(id) {
     const btn = e.currentTarget, left = r.items.length - done.size;
     if (!(await confirmBox("Finish coaching?", `${left ? `${left} task${left === 1 ? " is" : "s are"} not ticked and will stay as a gap. ` : ""}The verification % after coaching will be ${after.textContent}.`, "Finish coaching"))) return;
     btn.disabled = true; clearTimeout(timer);
-    try { await send(true); toast("Coaching completed"); renderRoute(); } catch (ex) { toast(ex.message); btn.disabled = false; }
+    try { await send(true); toast("Coaching completed"); if (inVisit) location.hash = nextHref; else renderRoute(); } catch (ex) { toast(ex.message); btn.disabled = false; }
   };
   return shell(h("div", {},
     pageHead(`Coaching ${r.name}`, `${r.topic} · ${r.branch}${r.emp_id ? " · ID " + r.emp_id : ""} · ${r.created_by_name} · started ${fmtDate(r.created_at)}`,
-      h("a", { class: "btn ghost sm", href: "#/m/coaching" }, "← Coaching"), h("a", { class: "btn ghost sm", href: `#/eval/${r.evaluation_id}` }, "Evaluation"),
+      inVisit ? h("a", { class: "btn ghost sm", href: nextHref }, "← Back to visit") : h("a", { class: "btn ghost sm", href: "#/m/coaching" }, "← Coaching"), h("a", { class: "btn ghost sm", href: `#/eval/${r.evaluation_id}` }, "Evaluation"),
       h("span", { class: `chip ${open ? "warn" : "good"}` }, open ? "In progress" : "Completed")),
     h("div", { class: "grid g3" },
       h("div", { class: "kpi" }, h("div", { class: "v" }, fmtPct(before)), h("div", { class: "l" }, "Evaluation score")),
@@ -251,7 +253,7 @@ async function coachingView(id) {
       r.items.length ? [h("p", { class: "muted small", style: "margin:4px 0 0" }, "Coach each task, then tick it once the person can do it correctly."), [...groups].map(([title, items]) => [h("h3", { style: "margin:16px 0 4px" }, title), items.map(row)])]
         : h("p", { class: "muted", style: "margin:0" }, "The evaluation found no gaps. Use the notes to record what you coached.")),
     h("div", { class: "card" }, h("h2", {}, "Coaching notes"), notes),
-    open && h("div", { class: "row", style: "justify-content:flex-end;margin-top:12px" }, state, h("button", { class: "btn teal", onclick: finish }, "Finish coaching"))), "#/m/coaching");
+    open && h("div", { class: "row", style: "justify-content:flex-end;margin-top:12px" }, state, h("button", { class: "btn teal", onclick: finish }, "Finish coaching"))), inVisit ? "#/" : "#/m/coaching");
 }
 
 // ================= master dashboard =================
