@@ -666,3 +666,9 @@ tr.cv-cold > td { color: var(--muted); }
 .lx-tabs button.on { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 tr.clickable { cursor: pointer; }
 tr.clickable:hover td, tr.clickable:focus-visible td { background: rgba(132,198,178,.15); }
+
+/* coaching session checklist */
+.coach-row { display: flex; align-items: flex-start; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); cursor: pointer; font-weight: 400; }
+.coach-row input { flex: none; width: 20px; height: 20px; margin: 1px 0 0; }
+.coach-row span[dir] { flex: 1; }
+.coach-row .chip { flex: none; }

@@ -68,3 +68,7 @@ A scheduled Claude task runs every **Sunday at 06:56 Riyadh time**. It reads two
 - Rows are matched by store code; when a code is missing, repeated or unknown (e.g. "B72 - ABHA DABAB" is B74 in the app) an exact name match is used, and anything still unclear is skipped and reported.
 - New stores are added only when the master file also lists them. The script refuses to run on a file that looks wrong (missing sheet or columns, fewer than 60 branches).
 - Every run is recorded in `sync_log`.
+
+## Coaching from an evaluation
+
+After submitting an evaluation the trainer is asked whether the person needs coaching. Yes creates a coaching record (in progress = no % yet) with the evaluation's gaps as a checklist (`#/coaching/:id`, `/api/coaching`). Finishing it sets the verification % = (tasks performed + gaps fixed) / all tasks. After No, it can still be started from the evaluation result.

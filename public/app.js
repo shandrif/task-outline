@@ -518,8 +518,8 @@ async function visitView(id) {
   const coachCard = coaching.length ? h("div", { class: "card" }, h("h2", {}, "Needs coaching"),
     h("p", { class: "muted small", style: "margin:4px 0 12px" }, "Gaps coached on the spot during this visit (also in the Coaching tab)."),
     h("div", { class: "table-wrap" }, h("table", { class: "dtable" }, h("thead", {}, h("tr", {}, ["Employee", "Topic", "Coaching given", "Verification"].map((x) => h("th", {}, x)))),
-      h("tbody", {}, coaching.map((c) => h("tr", { class: "click", onclick: () => (location.hash = "#/m/coaching") }, h("td", {}, h("b", {}, c.name), c.emp_id && h("div", { class: "small muted" }, c.emp_id)), h("td", {}, c.topic || ""), h("td", {}, c.details || ""),
-        h("td", {}, c.pct == null ? h("span", { class: "chip bad" }, "No score") : avgCell(c.pct)))))))) : null;
+      h("tbody", {}, coaching.map((c) => h("tr", { class: "click", onclick: () => (location.hash = c.evaluation_id ? `#/coaching/${c.id}` : "#/m/coaching") }, h("td", {}, h("b", {}, c.name), c.emp_id && h("div", { class: "small muted" }, c.emp_id)), h("td", {}, c.topic || ""), h("td", {}, c.details || ""),
+        h("td", {}, c.pct == null ? (c.evaluation_id ? h("span", { class: "chip warn" }, "In progress") : h("span", { class: "chip bad" }, "No score")) : avgCell(c.pct)))))))) : null;
 
   const rows = h("div", { class: "table-wrap" }, evaluations.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Staff", "Position", "Result", ""].map((x) => h("th", {}, x)))),
     h("tbody", {}, evaluations.map((e) => h("tr", { class: "click", onclick: () => (location.hash = `#/eval/${e.id}`) },
@@ -674,8 +674,11 @@ async function evalForm(ev) {
     if (!(await confirmBox("Submit evaluation?", "Once submitted, the answers can no longer be changed.", "Submit"))) return;
     clearTimeout(timer); saving = false; await flush();
     submitBtns.forEach((b) => (b.disabled = true));
-    try { await api(`/evals/${ev.id}/submit`, { method: "POST", body: { improvement_notes: notes.value } }); toast("Evaluation submitted"); renderRoute(); }
-    catch (e) { toast(e.message); submitBtns.forEach((b) => (b.disabled = false)); }
+    let done;
+    try { done = await api(`/evals/${ev.id}/submit`, { method: "POST", body: { improvement_notes: notes.value } }); }
+    catch (e) { toast(e.message); submitBtns.forEach((b) => (b.disabled = false)); return; }
+    toast("Evaluation submitted");
+    if (!(await askCoaching(done)) || !(await startCoaching(ev.id))) renderRoute();
   };
   const submitBtns = [h("button", { class: "btn teal", onclick: doSubmit }, "Submit evaluation"), h("button", { class: "btn teal", onclick: doSubmit }, "Submit evaluation")];
 
@@ -740,6 +743,23 @@ async function evalForm(ev) {
     h("div", { class: "row no-print", style: "justify-content:flex-end;margin-top:8px" }, submitBtns[1])), "#/");
 }
 
+// ---------- coaching question after an evaluation ----------
+function askCoaching(ev) {
+  const qs = ev.sections.filter((s) => !s.skipped).flatMap((s) => s.items.filter((i) => i.kind === "question"));
+  const gaps = qs.filter((q) => q.performed === 0).length, untrained = qs.filter((q) => q.trained === 0).length;
+  const n = (x) => `${x} task${x === 1 ? "" : "s"}`;
+  return modal(`Does ${ev.staff_name} need coaching?`, h("div", { class: "stack" },
+    h("p", { style: "margin:0" }, `Score: ${fmtPct(pct(ev.score, ev.max_score))}. `, gaps || untrained ? h("b", {}, `Gaps found: ${n(gaps)} not performed correctly, ${n(untrained)} without training.`) : "No gaps were found."),
+    h("p", { class: "muted small", style: "margin:0" }, "Yes starts the coaching now and adds it to your Coaching tab.")), (close) => [
+    h("button", { class: "btn ghost", onclick: () => close(false) }, "No"),
+    h("button", { class: "btn teal", onclick: () => close(true) }, "Yes, start coaching"),
+  ]);
+}
+async function startCoaching(evalId) {
+  try { const r = await api("/coaching", { method: "POST", body: { evaluation_id: evalId } }); location.hash = `#/coaching/${r.id}`; return true; }
+  catch (e) { toast(e.message); return false; }
+}
+
 // ---------- evaluation: result ----------
 function evalResult(ev) {
   const secs = ev.sections.filter((s) => !s.skipped);
@@ -754,6 +774,8 @@ function evalResult(ev) {
   return shell(h("div", {},
     pageHead(ev.staff_name, `${ev.position_name} · ${ev.store_name} (${ev.store_code}) · ${fmtDate(ev.submitted_at)}${ev.trainer_name ? " · trainer " + ev.trainer_name : ""}`,
       h("a", { class: "btn ghost sm", href: visitHref }, "← Back to visit"),
+      ev.coaching ? h("a", { class: "btn ghost sm", href: `#/coaching/${ev.coaching.id}` }, ev.coaching.pct == null ? "Coaching in progress" : "View coaching")
+        : !isAdmin && h("button", { class: "btn ghost sm", onclick: () => startCoaching(ev.id) }, "Start coaching"),
       h("button", { class: "btn ghost sm", onclick: () => window.print() }, "Print"),
       h("button", { class: "btn teal sm", onclick: exportXlsx }, "Download Excel"),
       isAdmin && h("button", { class: "btn danger sm", onclick: async () => { if (await confirmBox("Delete evaluation?", "This permanently removes the evaluation and its answers.", "Delete", true)) { await api(`/evals/${ev.id}`, { method: "DELETE" }); location.hash = visitHref; } } }, "Delete")),
@@ -1303,6 +1325,7 @@ async function renderRouteInner(seq = routeSeq) {
     if (path === "/home" || path === "/") view = await homeView();
     else if ((m = path.match(/^\/m\/(onboarding|npd|coaching|development)$/))) view = await moduleView(m[1]);
     else if (path === "/workshop") view = await workshopView();
+    else if ((m = path.match(/^\/coaching\/(\d+)$/))) view = await coachingView(m[1]);
     else if (path === "/sv") view = await svList();
     else if (path === "/sv/new") view = await svForm(null);
     else if ((m = path.match(/^\/sv\/(\d+)\/edit$/))) view = await svForm(m[1]);

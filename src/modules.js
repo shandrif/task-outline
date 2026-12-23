@@ -58,7 +58,7 @@ const CORE = new Set(["emp_id", "name", "pct"]);
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export async function moduleRoutes(c) {
-  const { path, method, url, env, session, isAdmin, from, to, wide, page, before, body, bad, HttpError, json, str } = c;
+  const { path, method, url, env, session, isAdmin, from, to, wide, page, before, body, bad, HttpError, json, str, evaluation } = c;
   let m;
   const owner = () => (isAdmin ? null : session.trainer.id);          // NULL = see everything
   const who = () => (isAdmin ? "Admin" : session.trainer.name);
@@ -187,7 +187,7 @@ export async function moduleRoutes(c) {
   }
   if ((m = path.match(/^\/api\/records\/(\d+)$/))) {
     const id = +m[1];
-    const cur = await env.DB.prepare("SELECT id,module,kind,created_by,json_extract(data,'$.product_name') product,json_extract(data,'$.position') position,json_extract(data,'$.sv_id') sv_id,json_extract(data,'$.visit_id') visit_id FROM records WHERE id=?").bind(id).first();
+    const cur = await env.DB.prepare("SELECT id,module,kind,created_by,data,json_extract(data,'$.product_name') product,json_extract(data,'$.position') position,json_extract(data,'$.sv_id') sv_id,json_extract(data,'$.visit_id') visit_id FROM records WHERE id=?").bind(id).first();
     if (!cur || !canTouch(cur.created_by)) throw new HttpError(404, "Record not found");
     if (method === "DELETE") { await env.DB.prepare("DELETE FROM records WHERE id=?").bind(id).run(); return json({ ok: true }); }
     if (method === "PATCH") {
@@ -198,9 +198,51 @@ export async function moduleRoutes(c) {
       await placement(cur.module, v);
       if (kd.fields.some((f) => f.type === "designation")) v.position = await checkDesignation(env, "staff", v.position, { current: cur.position, required: true, label: "Position", bad });
       const p = pack(cur.module, kd, v);
-      if (cur.sv_id || cur.visit_id) p.data = JSON.stringify({ ...JSON.parse(p.data), ...(cur.sv_id ? { sv_id: cur.sv_id } : {}), ...(cur.visit_id ? { visit_id: cur.visit_id } : {}) });   // keep the link to the visit
+      // keep what the form does not show (links to a visit / store visit report / evaluation, and a coaching task list)
+      p.data = JSON.stringify({ ...Object.fromEntries(Object.entries(JSON.parse(cur.data || "{}")).filter(([k]) => !kd.fields.some((f) => f.key === k))), ...JSON.parse(p.data) });
       await env.DB.prepare("UPDATE records SET emp_id=?,name=?,pct=?,data=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(p.emp_id, p.name, p.pct, p.data, id).run();
       return json({ ok: true });
+    }
+  }
+
+  // ---------- coaching started from a staff evaluation ----------
+  // A coaching record with no % yet is "in progress". gaps = tasks not performed, untrained = performed but never trained (question ids).
+  if (path === "/api/coaching" && method === "POST") {
+    if (isAdmin) throw new HttpError(403, "This action is done from a trainer account");
+    const ev = await evaluation(Number((await body()).evaluation_id) || 0);
+    if (ev.status !== "submitted") throw bad("Submit the evaluation first");
+    const qs = ev.sections.filter((s) => !s.skipped).flatMap((s) => s.items.filter((i) => i.kind === "question"));
+    const data = JSON.stringify({
+      branch: `${ev.store_code} · ${ev.store_name}`, am: ev.area_manager || "", rom: ev.rom || "", city: ev.city || "", region: ev.region || "", topic: ev.position_name,
+      evaluation_id: ev.id, visit_id: ev.visit_id, score: ev.score, max: ev.max_score, done: [],
+      gaps: qs.filter((q) => q.performed === 0).map((q) => q.id), untrained: qs.filter((q) => q.performed === 1 && q.trained === 0).map((q) => q.id),
+    });
+    // one coaching record per evaluation, even if the button is pressed twice
+    await env.DB.prepare(`INSERT INTO records (module,kind,emp_id,name,pct,data,created_by,created_by_name) SELECT 'coaching','',?1,?2,NULL,?3,?4,?5
+      WHERE NOT EXISTS (SELECT 1 FROM records WHERE module='coaching' AND created_by=?4 AND json_extract(data,'$.evaluation_id')=?6)`)
+      .bind(ev.staff_code || null, ev.staff_name, data, session.trainer.id, who(), ev.id).run();
+    const row = await env.DB.prepare("SELECT id FROM records WHERE module='coaching' AND created_by=?1 AND json_extract(data,'$.evaluation_id')=?2").bind(session.trainer.id, ev.id).first();
+    return json({ id: row.id }, 201);
+  }
+  if ((m = path.match(/^\/api\/coaching\/(\d+)$/))) {
+    const id = +m[1];
+    const row = await env.DB.prepare("SELECT * FROM records WHERE id=? AND module='coaching'").bind(id).first();
+    const d = row && JSON.parse(row.data || "{}");
+    if (!row || !canTouch(row.created_by) || !d.evaluation_id) throw new HttpError(404, "Coaching session not found");
+    const ids = [...d.gaps, ...d.untrained];
+    if (method === "GET") {
+      const items = (await env.DB.prepare("SELECT i.id, i.text, s.title section FROM items i JOIN sections s ON s.id=i.section_id WHERE i.id IN (SELECT value FROM json_each(?)) ORDER BY s.sort,s.id,i.sort,i.id").bind(JSON.stringify(ids)).all()).results;
+      return json({ ...unpack(row), items });
+    }
+    if (method === "PATCH") {
+      const b = await body();
+      const done = ids.filter((x) => Array.isArray(b.done) && b.done.includes(x));
+      const notes = str(b.details, 2000, "Coaching notes");
+      // after coaching, every task the person can now perform counts towards the evaluation score
+      const pct = b.finish ? Math.round((1000 * (d.score + d.gaps.filter((x) => done.includes(x)).length)) / d.max) / 10 : null;
+      const r = await env.DB.prepare("UPDATE records SET data=json_set(data,'$.done',json(?1),'$.details',?2), pct=?3, updated_at=CURRENT_TIMESTAMP WHERE id=?4 AND pct IS NULL").bind(JSON.stringify(done), notes, pct, id).run();
+      if (!r.meta.changes) throw new HttpError(409, "This coaching is already completed");
+      return json({ ok: true, pct });
     }
   }
 
