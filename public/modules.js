@@ -54,21 +54,22 @@ async function moduleView(key) {
   const cfg = modules[key];
   if (!cfg) return shell(emptyCard("Unknown section"), "#/home");
   const admin = session.role === "admin";
-  let rows = await api("/records" + rq("module=" + key));
+  let rows = await apiPages("/records" + rq("module=" + key));
   cachedGet("/stores", 60000).catch(() => {});
   const kindLabel = Object.fromEntries(cfg.kinds.map((k) => [k.key, k.label]));
   let kind = "";
   const holder = h("div");
   const multi = cfg.kinds.length > 1;
 
-  const reload = async () => { rows = await api("/records" + rq("module=" + key)); draw(); };
+  const reload = async () => { rows = await apiPages("/records" + rq("module=" + key)); draw(); };
   const inProgress = (r) => !!r.evaluation_id && r.pct == null;      // coaching started from an evaluation, not finished yet
   const openRow = (r) => (r.evaluation_id ? (location.hash = `#/coaching/${r.id}`) : open(r));
+  const coachStatus = (r) => (inProgress(r) ? "In progress" : r.pct == null ? "Needs coaching" : "Done");
   const open = (rec) => recordForm(key, cfg, rec, rec ? rec.kind : kind || null, reload);
   const del = async (r) => { if (await confirmBox("Delete this record?", `${r.name || "Record"} will be removed.`, "Delete", true)) { try { await api(`/records/${r.id}`, { method: "DELETE" }); toast("Deleted"); await reload(); } catch (e) { toast(e.message); } } };
 
   function columns() {
-    const fcol = (f) => ({ key: f.key, label: f.label, num: f.type === "pct", render: f.type === "pct" ? (r) => (inProgress(r) ? h("span", { class: "chip warn" }, "In progress") : avgCell(r[f.key])) : f.type === "date" ? (r) => fmtDay(r[f.key]) : f.type === "textarea" ? (r) => trunc(r[f.key], 90) : undefined });
+    const fcol = (f) => ({ key: f.key, label: f.label, num: f.type === "pct", render: f.type === "pct" ? (r) => avgCell(r[f.key]) : f.type === "date" ? (r) => fmtDay(r[f.key]) : f.type === "textarea" ? (r) => trunc(r[f.key], 90) : undefined });
     let fields;
     if (kind || !multi) fields = (cfg.kinds.find((k) => k.key === kind) || cfg.kinds[0]).fields;
     else fields = cfg.kinds[0].fields.filter((f) => cfg.kinds.every((k) => k.fields.some((x) => x.key === f.key)) && f.type !== "textarea");
@@ -76,6 +77,11 @@ async function moduleView(key) {
     if (multi && !kind) cols.push({ key: "kind", label: key === "development" ? "Track" : "Type", render: (r) => h("span", { class: "chip" }, kindLabel[r.kind] || r.kind) });
     cols.push(...fields.map(fcol));
     if (!cols.some((c) => c.key === "pct")) cols.push({ key: "pct", label: "Verification %", num: true, render: (r) => avgCell(r.pct) });
+    if (key === "coaching") {   // requests raised in a store visit report wait here until the coaching is done and scored
+      cols.splice(cols.findIndex((c) => c.key === "pct") + 1, 0, { key: "status", label: "Status", get: coachStatus,
+        render: (r) => h("span", {}, h("span", { class: `chip ${inProgress(r) ? "warn" : r.pct == null ? "bad" : "good"}` }, coachStatus(r)),
+          r.visit_id ? h("a", { href: `#/visit/${r.visit_id}`, class: "small muted", style: "margin-left:6px", onclick: (e) => e.stopPropagation() }, `Visit #${r.visit_id}`) : null) });
+    }
     if (admin) cols.push({ key: "created_by_name", label: "Entered by" });
     cols.push({ key: "created_at", label: "Entered", render: (r) => fmtDate(r.created_at) });
     cols.push({ key: "actions", label: "", nosort: true, render: (r) => (admin || r.created_by === session.trainer.id) ? h("div", { class: "row", style: "flex-wrap:nowrap;justify-content:flex-end" },
@@ -103,25 +109,25 @@ async function moduleView(key) {
       kpi("", low, `Needs attention · below ${WARN}%`, { title: "Needs attention", headline: `${low} of ${scored.length} scored`, text: [`Records with a verification % below ${WARN}. These are the people or products that need more training.`], sections: [{ title: "Who", head, rows: lowest.filter((r) => r.pct < WARN).map(recRow), empty: "Nobody is below the line." }] }),
     ];
     if (key === "onboarding") {
-      const inT = shown.filter((r) => r.training_start && !r.training_end), rest = shown.filter((r) => !(r.training_start && !r.training_end));
+      const inT = shown.filter((r) => r.training_start && !r.training_end);
       const trow = (r) => [r.name, r.emp_id, kindLabel[r.kind], r.training_start ? fmtDay(r.training_start) : "—", r.training_end ? fmtDay(r.training_end) : "—"];
       tiles[2] = kpi("tank", inT.length, "Currently in training", { title: "Currently in training", headline: `${inT.length} employee${inT.length === 1 ? "" : "s"}`, text: ["A training start date is entered but no end date yet."], sections: [{ title: "Who", head: ["Name", "Employee ID", "Type", "Started", "Ended"], rows: inT.map(trow) }] });
-      tiles[3] = kpi("", rest.length, "Training finished or not started", { title: "Finished or not started", headline: `${rest.length} employee${rest.length === 1 ? "" : "s"}`, text: ["Either the training has an end date, or no start date has been entered yet."], sections: [{ title: "Who", head: ["Name", "Employee ID", "Type", "Started", "Ended"], rows: rest.map(trow) }] });
+      const done = shown.filter((r) => r.training_end);
+      tiles[3] = kpi("", done.length, "Training finished", { title: "Training finished", headline: `${done.length} employee${done.length === 1 ? "" : "s"}`, text: ["The training has an end date."], sections: [{ title: "Who", head: ["Name", "Employee ID", "Type", "Started", "Ended"], rows: done.map(trow) }] });
     }
 
     const cols = columns();
     const g = grid({
       rows: shown, cols, sort: { key: "created_at", dir: -1 }, empty: "No records yet. Use “+ Add record”.", onRow: (r) => ((admin || r.created_by === session.trainer.id) ? openRow(r) : null),
       searchIn: (r) => Object.values(r).filter((v) => typeof v === "string").join(" "),
-      filters: [...["position", "nationality", "location", "topic", "product_name", "am", "rom", "region", "city"].filter((k) => cols.some((c) => c.key === k)).map((k) => ({ key: k, label: ({ position: "positions", nationality: "nationalities", location: "locations", topic: "topics", product_name: "products", am: "area managers", rom: "ROMs", region: "regions", city: "cities" })[k] })), ...(admin ? [{ key: "created_by_name", label: "trainers" }] : [])],
-      toolbar: [h("button", { class: "btn ghost sm", onclick: () => {
-        const list = g.rows(), c = cols.filter((x) => x.key !== "actions");
-        download([c.map((x) => x.label), ...list.map((r) => c.map((x) => (x.key === "kind" ? kindLabel[r.kind] : x.key === "created_at" ? (r.created_at || "").slice(0, 10) : r[x.key] ?? "")))], `${cfg.title.replace(/\W+/g, "_")}.xlsx`, cfg.title.slice(0, 30));
-      } }, "Export to Excel")],
+      filters: [...(key === "coaching" ? [{ key: "status", label: "statuses", get: coachStatus }] : []), ...["assigned_store", "position", "nationality", "location", "topic", "product_name", "am", "rom", "region", "city"].filter((k) => cols.some((c) => c.key === k)).map((k) => ({ key: k, label: ({ assigned_store: "assigned stores", position: "positions", nationality: "nationalities", location: "locations", topic: "topics", product_name: "products", am: "area managers", rom: "ROMs", region: "regions", city: "cities" })[k] })), ...(admin ? [{ key: "created_by_name", label: "trainers" }] : [])],
+      toolbar: [h("button", { class: "btn teal sm", onclick: () => reportRecords(key, cfg, g.rows(), cols, { kindLabel, total: shown.length, kind }) }, "Export to Excel")],
     });
     holder.replaceChildren(...[
       multi && h("div", { class: "tabs", style: "margin-bottom:12px" }, [["", "All"], ...cfg.kinds.map((k) => [k.key, k.label])].map(([k, l]) => h("button", { type: "button", class: "tab" + (k === kind ? " on" : ""), onclick: () => { kind = k; draw(); } }, l, h("span", { class: "muted small" }, ` ${k ? rows.filter((r) => r.kind === k).length : rows.length}`)))),
+      key === "coaching" && shown.some((r) => r.pct == null && !inProgress(r)) && h("div", { class: "notice" }, `${shown.filter((r) => r.pct == null && !inProgress(r)).length} coaching need${shown.filter((r) => r.pct == null && !inProgress(r)).length === 1 ? "" : "s"} waiting — raised during Verification visits. Open one, give the coaching, then enter the verification % to mark it done.`),
       h("div", { class: "grid g4" }, tiles),
+      key === "onboarding" && onboardingCharts(shown, kindLabel, admin, per),
       shown.length > 0 && breakdown(shown.map((r) => ({ ...r, kind: kindLabel[r.kind] || r.kind })), [...BREAKDOWNS[key].filter(([k]) => k === "kind" ? multi && !kind : shown.some((r) => r[k])), ...(admin ? [["created_by_name", "Entered by"]] : [])]),
       h("div", { class: "card" }, h("h2", {}, "Records"), g.el)].filter(Boolean));
   }
@@ -135,6 +141,7 @@ async function recordForm(modKey, cfg, rec, presetKind, onSaved) {
   const admin = session.role === "admin";
   const stores = await cachedGet("/stores", 60000);
   const products = modKey === "npd" ? (await api("/npd-products")).filter((x) => x.active) : [];
+  const positions = cfg.kinds.some((k) => k.fields.some((f) => f.type === "designation")) ? await desigList("staff") : [];
   const byLabel = new Map(stores.map((s) => [storeLabel(s).toLowerCase(), s]));
   let kindKey = rec ? rec.kind : presetKind ?? cfg.kinds[0].key;
   if (!cfg.kinds.some((k) => k.key === kindKey)) kindKey = cfg.kinds[0].key;
@@ -165,6 +172,7 @@ async function recordForm(modKey, cfg, rec, presetKind, onSaved) {
         el = h("select", { disabled: names.length === 0 }, h("option", { value: "" }, names.length ? "Select a product" : "No products yet"), ...names.map((n) => h("option", { value: n, selected: n.toLowerCase() === cur.toLowerCase() }, n)));
         if (!names.length) el.dataset.empty = "1";
       }
+      else if (f.type === "designation") el = desigSelect(positions, val, { placeholder: "Select a position" });   // only the admin adds positions
       else if (f.type === "pct") el = h("input", { type: "number", min: 0, max: 100, step: "0.1", inputmode: "decimal", value: val, oninput: refresh });
       else el = h("input", { type: "text", maxlength: 120, value: val, placeholder: f.placeholder || (f.type === "store" ? "Search or pick a store" : ""), list: f.type === "store" ? "dl-stores" : null, autocomplete: "off" });
       if (f.type === "store") {
@@ -175,7 +183,15 @@ async function recordForm(modKey, cfg, rec, presetKind, onSaved) {
       return h("div", { class: f.type === "textarea" ? "span2" : "" }, h("label", {}, f.label, f.required && " *"), el,
         f.type === "product" && el.dataset.empty && h("div", { class: "small muted", style: "margin-top:4px" }, admin ? "Add the product names first: use “Manage products” on this page." : "The admin has not added any product names yet."));
     });
-    body.replaceChildren(list, kindSel && field(modKey === "development" ? "Track" : "Type", kindSel), h("div", { class: "grid g2" }, els), modKey === "onboarding" && live, err);
+    // the assigned store can only be chosen once training has ended
+    if (inputs.assigned_store && inputs.training_end) {
+      const a = inputs.assigned_store, te = inputs.training_end;
+      const hint = h("div", { class: "small muted", style: "margin-top:4px" });
+      a.after(hint);
+      const sync = () => { a.disabled = !te.value; hint.textContent = te.value ? "Search by store code or name." : "Enter “Training ended” first — a store is assigned after training."; };
+      te.addEventListener("input", sync); te.addEventListener("change", sync); sync();
+    }
+    body.replaceChildren(...[list, kindSel && field(modKey === "development" ? "Track" : "Type", kindSel), h("div", { class: "grid g2" }, els), modKey === "onboarding" && live, err].filter(Boolean));
     refresh();
   }
   build();
@@ -200,9 +216,9 @@ async function coachingView(id) {
   const before = pct(r.score, r.max);
   const state = h("span", { class: "savestate", "aria-live": "polite" }, open ? "All changes saved" : "");
   const after = h("div", { class: "v" }), count = h("div", { class: "v" });
-  const notes = h("textarea", { rows: 4, maxlength: 2000, disabled: !open, value: r.notes || "", placeholder: "What was coached, and what to follow up on (optional)", oninput: () => changed() });
+  const notes = h("textarea", { rows: 4, maxlength: 2000, disabled: !open, value: r.details || "", placeholder: "What was coached, and what to follow up on (optional)", oninput: () => changed() });
   let timer, chain = Promise.resolve();
-  const send = (finish) => (chain = chain.catch(() => {}).then(() => api(`/coaching/${id}`, { method: "PATCH", body: { done: [...done], notes: notes.value, finish } })));   // one save at a time, in order
+  const send = (finish) => (chain = chain.catch(() => {}).then(() => api(`/coaching/${id}`, { method: "PATCH", body: { done: [...done], details: notes.value, finish } })));   // one save at a time, in order
   const save = () => send(false).then(() => { state.textContent = "All changes saved"; }, () => { state.textContent = "Not saved — check connection"; });
   const changed = () => { state.textContent = "Saving…"; clearTimeout(timer); timer = setTimeout(save, 800); };
   const paint = () => {
@@ -242,6 +258,8 @@ async function coachingView(id) {
 async function homeView() {
   const [d, { modules }] = await Promise.all([api("/home/summary" + rq()), modCfg()]);
   const admin = session.role === "admin";
+  const charts = h("div", { class: "ch-slot" }, h("div", { class: "card" }, h("p", { class: "muted", style: "margin:0" }, "Loading charts…")));
+  dashboardCharts(d, admin).then((el) => charts.replaceChildren(el));
   const recs = (mod) => d.records.filter((r) => r.module === mod);
   const tot = (rs, f) => rs.reduce((n, r) => n + r[f], 0);
   const avgOf = (rs) => { const s = tot(rs, "scored"); return s ? r1(tot(rs, "sum_pct") / s) : null; };
@@ -292,10 +310,13 @@ async function homeView() {
       sections: [{ title: "Behind the number", head: ["", ""], rows: [["Reports", d.sv.n], ["Different stores", d.sv.stores], ["Follow-up visits needed", d.sv.follow_ups]] }] }),
   ];
   return shell(h("div", {},
-    pageHead(admin ? "Master dashboard" : "My dashboard", admin ? "All six areas at a glance. Open any card for its own dashboard." : "Your own entries across all six areas.", rangeBar()),
+    pageHead(admin ? "Master dashboard" : "My dashboard", admin ? "All six areas at a glance. Open any card for its own dashboard." : "Your own entries across all six areas.", rangeBar(),
+      h("button", { class: "btn teal sm", onclick: reportDashboard, title: "Download this dashboard as an HM-branded Excel report" }, "Export to Excel"),
+      admin && h("button", { class: "btn sm", style: "background:var(--ink);color:var(--bg)", onclick: deptReportDialog, title: "Full report for the whole Training Department" }, "Department report")),
     admin && d.pending > 0 && h("a", { class: "notice", href: "#/admin/trainers" }, `${d.pending} trainer${d.pending === 1 ? " is" : "s are"} waiting for your approval → Review`),
     h("div", { class: "grid g4" }, masterTiles()),
     h("div", { class: "grid g3 mcards", style: "margin-top:16px" }, MODULE_ORDER.map(card)),
+    charts,
     team && h("div", { class: "card" }, h("h2", {}, "Team activity"), h("p", { class: "muted small" }, "What each trainer entered in this period."), team.el),
     h("div", { class: "card" }, h("h2", {}, "Latest activity"), recent.length ? recent : h("p", { class: "muted" }, "Nothing yet."))), "#/home");
 }
@@ -304,7 +325,7 @@ async function homeView() {
 const svNo = (id) => `SV-${String(id).padStart(4, "0")}`;
 async function svList() {
   const admin = session.role === "admin";
-  const rows = (await api("/sv" + rq())).map((r) => ({ ...r, report: svNo(r.id), store: `${r.store_code} · ${r.store_name}` }));
+  const rows = (await apiPages("/sv" + rq())).map((r) => ({ ...r, report: svNo(r.id), store: `${r.store_code} · ${r.store_name}` }));
   const scored = rows.filter((r) => r.overall_score != null), rd = rows.filter((r) => r.readiness_pct != null);
   const avg = scored.length ? r1(scored.reduce((n, r) => n + r.overall_score, 0) / scored.length) : null;
   const ravg = rd.length ? r1(rd.reduce((n, r) => n + r.readiness_pct, 0) / rd.length) : null;
@@ -314,13 +335,13 @@ async function svList() {
     { key: "visit_type", label: "Type" }, { key: "readiness_pct", label: "Readiness", num: true, render: (r) => avgCell(r.readiness_pct) },
     { key: "quality_avg", label: "Quality avg", num: true, render: (r) => scoreCell(r.quality_avg) }, { key: "overall_score", label: "Overall", num: true, render: (r) => scoreCell(r.overall_score) },
     { key: "overall_rating", label: "Rating" }, { key: "follow_up", label: "Follow-up", num: true, render: (r) => (r.follow_up ? h("span", { class: "chip warn" }, "Required") : h("span", { class: "muted" }, "No")) },
+    { key: "emailed_at", label: "Emailed", render: (r) => (r.emailed_at ? h("span", { class: "chip good", title: fmtDateTime(r.emailed_at) }, fmtDate(r.emailed_at)) : h("span", { class: "muted" }, "—")) },
   ];
   const g = grid({
     rows, cols, sort: { key: "visit_date", dir: -1 }, onRow: (r) => (location.hash = `#/sv/${r.id}`), empty: "No store visit reports yet.",
     searchIn: (r) => `${r.report} ${r.store} ${r.area_manager || ""} ${r.rom || ""} ${r.city || ""} ${r.trainer_name || ""} ${r.branch_manager || ""}`,
-    filters: [...MAP_FILTERS, ...(admin ? [{ key: "trainer_name", label: "trainers" }] : []), { key: "visit_type", label: "visit types" }, { key: "overall_rating", label: "ratings" }, { key: "follow_up", label: "follow-ups", get: (r) => (r.follow_up ? "1" : "0"), show: (v) => (v === "1" ? "Required" : "Not required") }],
-    toolbar: [h("button", { class: "btn ghost sm", onclick: () => download([["Report", "Visit date", "Store ID", "Store", "Area manager", "ROM", "Region", "City", "Visited by", "Branch manager", "Type", "Readiness %", "Quality avg %", "Overall score %", "Rating", "Follow-up"],
-      ...g.rows().map((r) => [r.report, r.visit_date, r.store_code, r.store_name, r.area_manager || "", r.rom || "", r.region || "", r.city || "", r.trainer_name || "", r.branch_manager || "", r.visit_type || "", r.readiness_pct ?? "", r.quality_avg ?? "", r.overall_score ?? "", r.overall_rating || "", r.follow_up ? "Yes" : "No"])], "Store_Visit_Reports.xlsx", "Store visits") }, "Export to Excel")],
+    filters: [...MAP_FILTERS, ...(admin ? [{ key: "trainer_name", label: "trainers" }] : []), { key: "visit_type", label: "visit types" }, { key: "overall_rating", label: "ratings" }, { key: "follow_up", label: "follow-ups", get: (r) => (r.follow_up ? "1" : "0"), show: (v) => (v === "1" ? "Required" : "Not required") }, { key: "emailed", label: "email statuses", get: (r) => (r.emailed_at ? "1" : "0"), show: (v) => (v === "1" ? "Emailed" : "Not emailed yet") }],
+    toolbar: [h("button", { class: "btn teal sm", onclick: () => reportSv(g.rows(), { total: rows.length }) }, "Export to Excel")],
   });
   const groups = [["store", "Store"], ["area_manager", "Area manager"], ["rom", "ROM"], ["region", "Region"], ["city", "City"], ["visit_type", "Visit type"], ...(admin ? [["trainer_name", "Visited by"]] : [])];
   const per = periodText(), nStores = new Set(rows.map((r) => r.store_id)).size, rrow = (r) => [r.report, fmtDay(r.visit_date), r.store, r.trainer_name || "", r.overall_score == null ? "—" : `${r.overall_score}%`, r.readiness_pct == null ? "—" : `${r.readiness_pct}%`];
@@ -364,7 +385,7 @@ const svBlock = (n, title, hint, ...kids) => h("div", { class: "card svb" }, h("
 
 async function svForm(id) {
   if (session.role === "admin" && !id) { location.hash = "#/sv"; return h("div"); }
-  const [{ sv: cfg }, stores] = await Promise.all([modCfg(), cachedGet("/stores", 60000)]);
+  const [{ sv: cfg }, stores, positions] = await Promise.all([modCfg(), cachedGet("/stores", 60000), desigList("staff")]);
   let st;
   const rowsOf = (items, mk) => (items && items.length ? items : [""]).map(mk);
   if (id) {
@@ -405,7 +426,7 @@ async function svForm(id) {
   const readiness = rowList(st.readiness, (r, rm) => h("div", { class: "rrow r-ready" }, textIn(r, "item", "Checkpoint", 300, { "aria-label": "Checkpoint" }), seg(r, "status"), textIn(r, "remarks", "Remarks"), h("button", { type: "button", class: "icon del", "aria-label": "Remove row", onclick: rm }, "✕")), () => ({ item: "", status: null, remarks: "" }), "+ Add checkpoint");
   const scoreSel = (r) => h("input", { type: "number", min: 0, max: 100, step: "1", inputmode: "numeric", placeholder: "Score %", "aria-label": "Score, percent", value: r.score ?? "", oninput: (e) => { r.score = e.target.value; calc(); } });
   const quality = rowList(st.quality, (r, rm) => h("div", { class: "rrow r-qual" }, textIn(r, "product", "Product", 200, { "aria-label": "Product" }), seg(r, "meets"), scoreSel(r), textIn(r, "comments", "Comments"), h("button", { type: "button", class: "icon del", "aria-label": "Remove row", onclick: rm }, "✕")), () => ({ product: "", meets: null, score: "", comments: "" }), "+ Add product");
-  const team = rowList(st.team.rows, (r, rm) => h("div", { class: "rrow r-team" }, textIn(r, "name", "Employee name", 120), textIn(r, "position", "Position", 80), h("input", { type: "number", min: 0, max: 100, step: "1", inputmode: "numeric", placeholder: "Score %", "aria-label": "Score, percent", value: r.score ?? "", oninput: (e) => (r.score = e.target.value) }), textIn(r, "observation", "Observation", 400), h("button", { type: "button", class: "icon del", "aria-label": "Remove row", onclick: rm }, "✕")), () => ({ name: "", position: "", score: "", observation: "" }), "+ Add employee");
+  const team = rowList(st.team.rows, (r, rm) => h("div", { class: "rrow r-team" }, textIn(r, "name", "Employee name", 120), desigSelect(positions, r.position, { placeholder: "Position", "aria-label": "Position", onchange: (e) => (r.position = e.target.value) }), h("input", { type: "number", min: 0, max: 100, step: "1", inputmode: "numeric", placeholder: "Score %", "aria-label": "Score, percent", value: r.score ?? "", oninput: (e) => (r.score = e.target.value) }), textIn(r, "observation", "Observation", 400), h("button", { type: "button", class: "icon del", "aria-label": "Remove row", onclick: rm }, "✕")), () => ({ name: "", position: "", score: "", observation: "" }), "+ Add employee");
   const highlights = rowList(st.highlights, (r, rm) => h("div", { class: "rrow r-ready" }, textIn(r, "text", "Highlight", 300), seg(r, "status"), textIn(r, "remarks", "Remarks"), h("button", { type: "button", class: "icon del", "aria-label": "Remove row", onclick: rm }, "✕")), () => ({ text: "", status: null, remarks: "" }), "+ Add highlight");
   const actions = rowList(st.actions, (r, rm) => h("div", { class: "rrow r-act" }, textIn(r, "issue", "Issue / observation", 400), textIn(r, "action", "Action required", 400), textIn(r, "owner", "Owner", 100), h("input", { type: "date", value: r.due || "", "aria-label": "Due date", onchange: (e) => (r.due = e.target.value) }), h("button", { type: "button", class: "icon del", "aria-label": "Remove row", onclick: rm }, "✕")), () => ({ issue: "", action: "", owner: "", due: "" }), "+ Add action");
   calc();
@@ -463,7 +484,8 @@ async function svView(id) {
   const del = async () => { if (await confirmBox("Delete this report?", `${svNo(id)} will be removed for good.`, "Delete", true)) { try { await api(`/sv/${id}`, { method: "DELETE" }); toast("Deleted"); location.hash = "#/sv"; } catch (e) { toast(e.message); } } };
   return shell(h("div", { class: "svview" },
     h("div", { class: "row no-print", style: "justify-content:space-between;margin-bottom:10px" }, h("a", { class: "btn ghost sm", href: "#/sv" }, "← Reports"),
-      h("div", { class: "row" }, mine && h("a", { class: "btn ghost sm", href: `#/sv/${id}/edit` }, "Edit"), h("button", { class: "btn teal sm", onclick: () => window.print() }, "Print / Save as PDF"), mine && h("button", { class: "btn danger sm", onclick: del }, "Delete"))),
+      h("div", { class: "row" }, mine && h("a", { class: "btn ghost sm", href: `#/sv/${id}/edit` }, "Edit"), h("button", { class: "btn ghost sm", onclick: () => window.print() }, "Print / Save as PDF"), h("button", { class: "btn teal sm", onclick: () => svEmailDialog(r, renderRoute) }, "✉ Email to store"), mine && h("button", { class: "btn danger sm", onclick: del }, "Delete"))),
+    r.emailed_at && h("div", { class: "sve-sent no-print" }, `✓ Emailed to the store on ${fmtDateTime(r.emailed_at)}`),
     h("div", { class: "card" },
       h("div", { class: "row", style: "justify-content:space-between;align-items:flex-start" }, h("div", {}, h("div", { class: "small muted", style: "letter-spacing:.12em;font-weight:700" }, "HALF MILLION · OPERATIONS"), h("h1", { style: "margin:4px 0 2px" }, "Store Visit Report"), h("div", { class: "muted" }, "Branch readiness, product quality and team performance assessment")), h("div", { style: "text-align:right" }, h("div", { class: "small muted" }, "REPORT NO."), h("b", { style: "font-size:20px" }, svNo(id)))),
       h("div", { class: "grid g3", style: "margin-top:16px" }, kv("Branch / store", `${r.store_code} · ${r.store_name}`), kv("Visit date", fmtDay(r.visit_date)), kv("Visit time", r.visit_time),

@@ -1,3 +1,6 @@
+import { svEmailRoutes } from "./sv-email.js";
+import { checkDesignation, designationMap } from "./designations.js";
+
 // Onboarding, NPD, Training/Coaching, People Development (generic records) and Store Visit reports.
 // Trainers see and change only their own entries; the admin sees and changes everything.
 
@@ -5,7 +8,7 @@ const T = (key, label, extra = {}) => ({ key, label, type: "text", ...extra });
 const STORE_FILL = { type: "store" };
 
 const ONB_BASE = [
-  T("emp_id", "Employee ID", { required: true }), T("name", "Employee name", { required: true }), T("position", "Position", { required: true }),
+  T("emp_id", "Employee ID", { required: true }), T("name", "Employee name", { required: true }), T("position", "Position", { type: "designation", required: true }),
   T("doj", "Date of joining", { type: "date", required: true }), T("nationality", "Nationality", { required: true }),
   T("training_start", "Training started", { type: "date" }), T("training_end", "Training ended", { type: "date" }),
   T("theory", "Theory %", { type: "pct" }), T("practical", "Practical %", { type: "pct" }),
@@ -21,7 +24,7 @@ export const MODULES = {
   onboarding: {
     title: "Onboarding",
     kinds: [
-      { key: "hm", label: "HM", fields: ONB_BASE },
+      { key: "hm", label: "HM", fields: [...ONB_BASE, T("assigned_store", "Assigned store (after training)", { type: "store", placeholder: "Search a store — once training has ended" })] },
       { key: "external", label: "External", fields: [...ONB_BASE, T("location", "Location", { required: true, placeholder: "e.g. Qidiya city" })] },
       { key: "international", label: "International", fields: [...ONB_BASE, T("location", "Location", { required: true, placeholder: "e.g. Iraq" })] },
     ],
@@ -36,7 +39,7 @@ export const MODULES = {
   },
   coaching: {
     title: "Training / Coaching",
-    kinds: [{ key: "", label: "Training / Coaching", fields: [...PEOPLE, T("topic", "Topic", { required: true }), T("pct", "Verification %", { type: "pct", required: true })] }],
+    kinds: [{ key: "", label: "Training / Coaching", fields: [...PEOPLE, T("topic", "Topic", { required: true }), T("details", "Coaching needed — details", { type: "textarea" }), T("pct", "Verification %", { type: "pct", required: true })] }],
   },
   development: {
     title: "People Development",
@@ -55,7 +58,7 @@ const CORE = new Set(["emp_id", "name", "pct"]);
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 export async function moduleRoutes(c) {
-  const { path, method, url, env, session, isAdmin, from, to, body, bad, HttpError, json, str, evaluation } = c;
+  const { path, method, url, env, session, isAdmin, from, to, wide, page, before, body, bad, HttpError, json, str, evaluation } = c;
   let m;
   const owner = () => (isAdmin ? null : session.trainer.id);          // NULL = see everything
   const who = () => (isAdmin ? "Admin" : session.trainer.name);
@@ -120,8 +123,21 @@ export async function moduleRoutes(c) {
     throw bad("Choose the product from the list — only the admin can add product names");
   };
 
+  // ---------- onboarding: the store a new joiner was placed in after training ----------
+  const placement = async (mod, v) => {
+    if (mod !== "onboarding" || !("assigned_store" in v)) return;
+    for (const k of ["placed_region", "placed_city", "placed_am", "placed_rom"]) delete v[k];
+    const label = String(v.assigned_store || "").trim();
+    if (!label) { v.assigned_store = ""; return; }
+    if (!v.training_end) throw bad("Enter the training end date before assigning a store");
+    const code = label.split("·")[0].trim();
+    const st = await env.DB.prepare("SELECT username code, name, region, city, area_manager, rom FROM stores WHERE username=? COLLATE NOCASE AND active=1").bind(code).first();
+    if (!st) throw bad("Choose the assigned store from the list");
+    Object.assign(v, { assigned_store: `${st.code} · ${st.name}`, placed_region: st.region || null, placed_city: st.city || null, placed_am: st.area_manager || null, placed_rom: st.rom || null });
+  };
+
   // ---------- generic records ----------
-  const clean = (kindDef, b) => {
+  const clean = (kindDef, b, relax = new Set()) => {
     const out = {};
     for (const f of kindDef.fields) {
       const raw = b[f.key];
@@ -131,7 +147,7 @@ export async function moduleRoutes(c) {
         if (s && !DATE.test(s)) throw bad(`${f.label} must be a date`);
         out[f.key] = s;
       } else out[f.key] = str(raw, f.type === "textarea" ? 2000 : 120, f.label);
-      if (f.required && (out[f.key] === "" || out[f.key] == null)) throw bad(`${f.label} is required`);
+      if (f.required && !relax.has(f.key) && (out[f.key] === "" || out[f.key] == null)) throw bad(`${f.label} is required`);
     }
     return out;
   };
@@ -153,8 +169,8 @@ export async function moduleRoutes(c) {
     const mod = url.searchParams.get("module");
     if (!MODULES[mod]) throw bad("Unknown module");
     const rows = (await env.DB.prepare(
-      "SELECT * FROM records WHERE module=?1 AND (?2 IS NULL OR created_at >= ?2) AND (?3 IS NULL OR created_at < ?3) AND (?4 IS NULL OR created_by=?4) ORDER BY id DESC LIMIT 3000"
-    ).bind(mod, from, to, owner()).all()).results;
+      `SELECT * FROM records WHERE module=?1 AND ${wide ? "+" : ""}created_at >= ?2 AND ${wide ? "+" : ""}created_at < ?3 AND (?4 IS NULL OR created_by=?4) AND id < ?5 ORDER BY id DESC LIMIT ${page}`
+    ).bind(mod, from, to, owner(), before).all()).results;
     return json(rows.map(unpack));
   }
   if (path === "/api/records" && method === "POST") {
@@ -162,6 +178,8 @@ export async function moduleRoutes(c) {
     const kd = kindOf(b.module, b.kind);
     const v = clean(kd, b);
     await checkProduct(b.module, v, null);
+    await placement(b.module, v);
+    if (kd.fields.some((f) => f.type === "designation")) v.position = await checkDesignation(env, "staff", v.position, { required: true, label: "Position", bad });
     const p = pack(b.module, kd, v);
     const r = await env.DB.prepare("INSERT INTO records (module,kind,emp_id,name,pct,data,created_by,created_by_name) VALUES (?,?,?,?,?,?,?,?)")
       .bind(b.module, kd.key, p.emp_id, p.name, p.pct, p.data, isAdmin ? null : session.trainer.id, who()).run();
@@ -169,18 +187,19 @@ export async function moduleRoutes(c) {
   }
   if ((m = path.match(/^\/api\/records\/(\d+)$/))) {
     const id = +m[1];
-    const cur = await env.DB.prepare("SELECT id,module,kind,created_by,data,json_extract(data,'$.product_name') product FROM records WHERE id=?").bind(id).first();
+    const cur = await env.DB.prepare("SELECT id,module,kind,created_by,data,json_extract(data,'$.product_name') product,json_extract(data,'$.position') position,json_extract(data,'$.sv_id') sv_id,json_extract(data,'$.visit_id') visit_id FROM records WHERE id=?").bind(id).first();
     if (!cur || !canTouch(cur.created_by)) throw new HttpError(404, "Record not found");
     if (method === "DELETE") { await env.DB.prepare("DELETE FROM records WHERE id=?").bind(id).run(); return json({ ok: true }); }
     if (method === "PATCH") {
       const b = await body();
       const kd = kindOf(cur.module, cur.kind);
-      const v = clean(kd, b);
+      const v = clean(kd, b, cur.sv_id || cur.visit_id ? new Set(["pct", "emp_id"]) : undefined);   // a coaching need raised in a visit: the score comes later
       await checkProduct(cur.module, v, cur.product);
+      await placement(cur.module, v);
+      if (kd.fields.some((f) => f.type === "designation")) v.position = await checkDesignation(env, "staff", v.position, { current: cur.position, required: true, label: "Position", bad });
       const p = pack(cur.module, kd, v);
-      // keep what the form does not show (a coaching record's link to its evaluation and its task list)
-      const extra = Object.entries(JSON.parse(cur.data || "{}")).filter(([k]) => !kd.fields.some((f) => f.key === k));
-      p.data = JSON.stringify({ ...Object.fromEntries(extra), ...JSON.parse(p.data) });
+      // keep what the form does not show (links to a visit / store visit report / evaluation, and a coaching task list)
+      p.data = JSON.stringify({ ...Object.fromEntries(Object.entries(JSON.parse(cur.data || "{}")).filter(([k]) => !kd.fields.some((f) => f.key === k))), ...JSON.parse(p.data) });
       await env.DB.prepare("UPDATE records SET emp_id=?,name=?,pct=?,data=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(p.emp_id, p.name, p.pct, p.data, id).run();
       return json({ ok: true });
     }
@@ -195,7 +214,7 @@ export async function moduleRoutes(c) {
     const qs = ev.sections.filter((s) => !s.skipped).flatMap((s) => s.items.filter((i) => i.kind === "question"));
     const data = JSON.stringify({
       branch: `${ev.store_code} · ${ev.store_name}`, am: ev.area_manager || "", rom: ev.rom || "", city: ev.city || "", region: ev.region || "", topic: ev.position_name,
-      evaluation_id: ev.id, score: ev.score, max: ev.max_score, done: [],
+      evaluation_id: ev.id, visit_id: ev.visit_id, score: ev.score, max: ev.max_score, done: [],
       gaps: qs.filter((q) => q.performed === 0).map((q) => q.id), untrained: qs.filter((q) => q.performed === 1 && q.trained === 0).map((q) => q.id),
     });
     // one coaching record per evaluation, even if the button is pressed twice
@@ -218,10 +237,10 @@ export async function moduleRoutes(c) {
     if (method === "PATCH") {
       const b = await body();
       const done = ids.filter((x) => Array.isArray(b.done) && b.done.includes(x));
-      const notes = str(b.notes, 2000, "Coaching notes");
+      const notes = str(b.details, 2000, "Coaching notes");
       // after coaching, every task the person can now perform counts towards the evaluation score
       const pct = b.finish ? Math.round((1000 * (d.score + d.gaps.filter((x) => done.includes(x)).length)) / d.max) / 10 : null;
-      const r = await env.DB.prepare("UPDATE records SET data=json_set(data,'$.done',json(?1),'$.notes',?2), pct=?3, updated_at=CURRENT_TIMESTAMP WHERE id=?4 AND pct IS NULL").bind(JSON.stringify(done), notes, pct, id).run();
+      const r = await env.DB.prepare("UPDATE records SET data=json_set(data,'$.done',json(?1),'$.details',?2), pct=?3, updated_at=CURRENT_TIMESTAMP WHERE id=?4 AND pct IS NULL").bind(JSON.stringify(done), notes, pct, id).run();
       if (!r.meta.changes) throw new HttpError(409, "This coaching is already completed");
       return json({ ok: true, pct });
     }
@@ -232,21 +251,21 @@ export async function moduleRoutes(c) {
     const o = owner();
     const [recs, svs, vis, evs, recent, byRec, bySv, byVis, byEv, trainers] = await env.DB.batch([
       env.DB.prepare(`SELECT module, kind, COUNT(*) n, COUNT(pct) scored, COALESCE(SUM(pct),0) sum_pct, SUM(CASE WHEN pct>=85 THEN 1 ELSE 0 END) good, SUM(CASE WHEN pct<65 THEN 1 ELSE 0 END) low
-        FROM records WHERE (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) AND (?3 IS NULL OR created_by=?3) GROUP BY module, kind`).bind(from, to, o),
+        FROM records WHERE created_at >= ?1 AND created_at < ?2 AND (?3 IS NULL OR created_by=?3) GROUP BY module, kind`).bind(from, to, o),
       env.DB.prepare(`SELECT COUNT(*) n, COUNT(DISTINCT store_id) stores, COUNT(overall_score) scored, COALESCE(SUM(overall_score),0) sum_score, COALESCE(SUM(follow_up),0) follow_ups
-        FROM sv_reports WHERE (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) AND (?3 IS NULL OR trainer_id=?3)`).bind(from, to, o),
-      env.DB.prepare(`SELECT COUNT(*) n, COUNT(DISTINCT store_id) stores FROM visits WHERE (?1 IS NULL OR started_at >= ?1) AND (?2 IS NULL OR started_at < ?2) AND (?3 IS NULL OR trainer_id=?3)`).bind(from, to, o),
+        FROM sv_reports WHERE created_at >= ?1 AND created_at < ?2 AND (?3 IS NULL OR trainer_id=?3)`).bind(from, to, o),
+      env.DB.prepare(`SELECT COUNT(*) n, COUNT(DISTINCT store_id) stores FROM visits WHERE started_at >= ?1 AND started_at < ?2 AND (?3 IS NULL OR trainer_id=?3)`).bind(from, to, o),
       env.DB.prepare(`SELECT COUNT(*) n, COALESCE(SUM(score),0) sc, COALESCE(SUM(max_score),0) mx FROM evaluations
-        WHERE status='submitted' AND (?1 IS NULL OR submitted_at >= ?1) AND (?2 IS NULL OR submitted_at < ?2) AND (?3 IS NULL OR trainer_id=?3)`).bind(from, to, o),
+        WHERE status='submitted' AND submitted_at >= ?1 AND submitted_at < ?2 AND (?3 IS NULL OR trainer_id=?3)`).bind(from, to, o),
       env.DB.prepare(`SELECT * FROM (
           SELECT 'rec' src, id, module, kind, name, pct, created_by_name by_name, created_at FROM records WHERE (?1 IS NULL OR created_by=?1) ORDER BY id DESC LIMIT 12)
         UNION ALL SELECT * FROM (
           SELECT 'sv' src, r.id, 'storevisit' module, '' kind, st.name name, r.overall_score pct, t.name by_name, r.created_at FROM sv_reports r JOIN stores st ON st.id=r.store_id LEFT JOIN trainers t ON t.id=r.trainer_id WHERE (?1 IS NULL OR r.trainer_id=?1) ORDER BY r.id DESC LIMIT 12)
         ORDER BY created_at DESC LIMIT 12`).bind(o),
-      env.DB.prepare(`SELECT created_by tid, module, COUNT(*) n FROM records WHERE (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) GROUP BY created_by, module`).bind(from, to),
-      env.DB.prepare(`SELECT trainer_id tid, COUNT(*) n FROM sv_reports WHERE (?1 IS NULL OR created_at >= ?1) AND (?2 IS NULL OR created_at < ?2) GROUP BY trainer_id`).bind(from, to),
-      env.DB.prepare(`SELECT trainer_id tid, COUNT(*) n FROM visits WHERE (?1 IS NULL OR started_at >= ?1) AND (?2 IS NULL OR started_at < ?2) GROUP BY trainer_id`).bind(from, to),
-      env.DB.prepare(`SELECT trainer_id tid, COUNT(*) n FROM evaluations WHERE status='submitted' AND (?1 IS NULL OR submitted_at >= ?1) AND (?2 IS NULL OR submitted_at < ?2) GROUP BY trainer_id`).bind(from, to),
+      env.DB.prepare(`SELECT created_by tid, module, COUNT(*) n FROM records WHERE created_at >= ?1 AND created_at < ?2 GROUP BY created_by, module`).bind(from, to),
+      env.DB.prepare(`SELECT trainer_id tid, COUNT(*) n FROM sv_reports WHERE created_at >= ?1 AND created_at < ?2 GROUP BY trainer_id`).bind(from, to),
+      env.DB.prepare(`SELECT trainer_id tid, COUNT(*) n FROM visits WHERE started_at >= ?1 AND started_at < ?2 GROUP BY trainer_id`).bind(from, to),
+      env.DB.prepare(`SELECT trainer_id tid, COUNT(*) n FROM evaluations WHERE status='submitted' AND submitted_at >= ?1 AND submitted_at < ?2 GROUP BY trainer_id`).bind(from, to),
       env.DB.prepare("SELECT id,name,employee_id,designation,status FROM trainers ORDER BY name COLLATE NOCASE"),
     ]);
     let team = null;
@@ -264,6 +283,16 @@ export async function moduleRoutes(c) {
   const svText = (v, max, label) => str(v, max, label);
   const svRows = (arr, limit, shape) => (Array.isArray(arr) ? arr.slice(0, limit) : []).map(shape).filter((r) => Object.values(r).some((x) => x !== "" && x != null));
   const yn = (v) => (v === 1 || v === true ? 1 : v === 0 || v === false ? 0 : null);
+  const svPositions = async (b, prevBody) => {
+    const allowed = await designationMap(env, "staff");
+    const keep = new Set(((prevBody && JSON.parse(prevBody).team?.rows) || []).map((r) => String(r.position || "").trim().toLowerCase()).filter(Boolean));
+    for (const r of (Array.isArray(b.team?.rows) ? b.team.rows : [])) {
+      const p = String(r?.position ?? "").trim();
+      if (!p) continue;
+      if (allowed.has(p.toLowerCase())) r.position = allowed.get(p.toLowerCase());
+      else if (!keep.has(p.toLowerCase())) throw bad(`Position “${p.slice(0, 40)}” is not on the list. Choose it from the dropdown; only the admin can add positions.`);
+    }
+  };
   const buildSv = (b) => {
     const visit_date = svText(b.visit_date, 10, "Visit date");
     if (!DATE.test(visit_date)) throw bad("Visit date is required");
@@ -294,11 +323,12 @@ export async function moduleRoutes(c) {
     };
   };
   const SV_LIST = `SELECT r.id,r.store_id,r.trainer_id,r.visit_date,r.visit_time,r.visit_type,r.branch_manager,r.readiness_pct,r.quality_avg,r.overall_rating,r.overall_score,r.follow_up,r.created_at,r.updated_at,
-      st.name store_name,st.username store_code,st.area_manager,st.rom,st.region,st.city,t.name trainer_name,t.employee_id trainer_employee_id
+      st.name store_name,st.username store_code,st.area_manager,st.rom,st.region,st.city,t.name trainer_name,t.employee_id trainer_employee_id,
+      (SELECT MAX(se.sent_at) FROM sv_emails se WHERE se.report_id=r.id AND se.status='sent') emailed_at
     FROM sv_reports r JOIN stores st ON st.id=r.store_id LEFT JOIN trainers t ON t.id=r.trainer_id`;
 
   if (path === "/api/sv" && method === "GET") {
-    return json((await env.DB.prepare(`${SV_LIST} WHERE (?1 IS NULL OR r.created_at >= ?1) AND (?2 IS NULL OR r.created_at < ?2) AND (?3 IS NULL OR r.trainer_id=?3) ORDER BY r.id DESC LIMIT 2000`).bind(from, to, owner()).all()).results);
+    return json((await env.DB.prepare(`${SV_LIST} WHERE ${wide ? "+" : ""}r.created_at >= ?1 AND ${wide ? "+" : ""}r.created_at < ?2 AND (?3 IS NULL OR r.trainer_id=?3) AND r.id < ?4 ORDER BY r.id DESC LIMIT ${page}`).bind(from, to, owner(), before).all()).results);
   }
   if (path === "/api/sv/template" && method === "GET") {
     // the checkpoint wording of this trainer's last report, so the same list does not have to be typed every time
@@ -312,11 +342,22 @@ export async function moduleRoutes(c) {
     const b = await body();
     const store = await env.DB.prepare("SELECT id FROM stores WHERE id=? AND active=1").bind(+b.store_id).first();
     if (!store) throw bad("Choose a store");
+    await svPositions(b, null);
     const v = buildSv(b);
     const r = await env.DB.prepare(
       "INSERT INTO sv_reports (store_id,trainer_id,visit_date,visit_time,branch_manager,visit_type,body,readiness_pct,quality_avg,overall_rating,overall_score,follow_up) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
     ).bind(store.id, session.trainer.id, v.visit_date, v.visit_time, v.branch_manager, v.visit_type, v.body, v.readiness_pct, v.quality_avg, v.overall_rating, v.overall_score, v.follow_up).run();
     return json({ id: r.meta.last_row_id }, 201);
+  }
+  // email a report to the store (any trainer who can open the report, or the admin)
+  if (/^\/api\/sv\/\d+\/email(\/preview)?$/.test(path)) {
+    const report = async (rid) => {
+      const row = await env.DB.prepare("SELECT body, trainer_id FROM sv_reports WHERE id=?").bind(rid).first();
+      if (!row || !canTouch(row.trainer_id)) throw new HttpError(404, "Report not found");
+      const head = await env.DB.prepare(`${SV_LIST} WHERE r.id=?`).bind(rid).first();
+      return { ...head, ...JSON.parse(row.body || "{}") };
+    };
+    return svEmailRoutes({ path, method, env, session, isAdmin, body, bad, HttpError, json, report });
   }
   if ((m = path.match(/^\/api\/sv\/(\d+)$/))) {
     const id = +m[1];
@@ -329,6 +370,7 @@ export async function moduleRoutes(c) {
     if (method === "DELETE") { await env.DB.prepare("DELETE FROM sv_reports WHERE id=?").bind(id).run(); return json({ ok: true }); }
     if (method === "PUT") {
       const b = await body();
+      await svPositions(b, row.body);
       const v = buildSv(b);
       let storeSql = "", extra = [];
       if (b.store_id != null) {

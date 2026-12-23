@@ -2,6 +2,11 @@
 // Trainers sign up, visit stores and evaluate staff; the admin sees everything. Static front-end lives in /public.
 
 import { moduleRoutes } from "./modules.js";
+import { workshopRoutes } from "./workshop.js";
+import { emailBackup, backupFileRoute } from "./backup.js";
+import * as Desig from "./designations.js";
+import { lmsPublic, lmsRoutes } from "./lms.js";
+import { lmsReminderRoutes } from "./lms-remind.js";
 
 const COOKIE = "hm_session";
 const SESSION_TTL = 60 * 60 * 12; // admin: 12 h
@@ -37,6 +42,7 @@ function str(v, max, field, { required = false, min = 0 } = {}) {
 // YYYY-MM-DD or null (used for date-range filters)
 const day = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v || "") ? v : null);
 // "YYYY-MM-DD HH:MM:SS" (UTC) or null — range bounds sent by the browser
+const T_MIN = "0000-01-01 00:00:00", T_MAX = "9999-12-31 23:59:59";
 const ts = (v) => (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$/.test(v || "") ? v.replace("T", " ") : null);
 
 async function hmac(secret, data) {
@@ -155,7 +161,7 @@ async function signup(env, request, ctx) {
   const b = await request.json().catch(() => ({}));
   const name = str(b.name, 80, "Name", { required: true, min: 2 });
   const employeeId = str(b.employee_id, 30, "Employee ID", { required: true, min: 2 });
-  const designation = str(b.designation, 60, "Designation", { required: true, min: 2 });
+  const designation = await Desig.checkDesignation(env, "trainer", b.designation, { required: true, bad });
   const password = str(b.password, 100, "Password", { required: true });
   if (!/^[A-Za-z0-9._-]+$/.test(employeeId)) throw bad("Employee ID can only contain letters, numbers, dots, dashes and underscores");
   if (employeeId.toLowerCase() === (env.ADMIN_USERNAME || "admin").toLowerCase() || employeeId.toUpperCase() === "LEGACY") throw bad("This employee ID is reserved");
@@ -291,24 +297,33 @@ async function saveAnswers(env, session, id, body) {
 
 // ---------- reports (admin) ----------
 // ?1 = from (inclusive), ?2 = to (exclusive), UTC timestamps; either may be NULL = unbounded
-const RV = (a = "v") => `(?1 IS NULL OR ${a}.started_at >= ?1) AND (?2 IS NULL OR ${a}.started_at < ?2)`;
-const RE = (a = "e") => `${a}.status='submitted' AND (?1 IS NULL OR ${a}.submitted_at >= ?1) AND (?2 IS NULL OR ${a}.submitted_at < ?2)`;
+// wide = no period chosen (all time). Lists sorted by id then read newest-first instead of walking the whole date index;
+// the unary "+" only tells SQLite not to use the date index for this filter (same rows, same result).
+const RV = (a = "v", wide = false) => `${wide ? "+" : ""}${a}.started_at >= ?1 AND ${wide ? "+" : ""}${a}.started_at < ?2`;
+const RE = (a = "e") => `${a}.status='submitted' AND ${a}.submitted_at >= ?1 AND ${a}.submitted_at < ?2`;
 
 const VISITS_SQL = `SELECT v.id,v.status,v.started_at,v.ended_at,v.notes,v.follow_up,v.follow_up_date,v.trainer_id,
     t.name trainer_name,t.employee_id trainer_employee_id,t.designation trainer_designation,
     st.id store_id,st.name store_name,st.username store_code,st.area_manager,st.rom,st.region,st.city,
-    (SELECT COUNT(*) FROM evaluations e WHERE e.visit_id=v.id AND e.status='submitted') evals,
-    (SELECT COUNT(*) FROM evaluations e WHERE e.visit_id=v.id AND e.status='draft') drafts,
-    (SELECT COUNT(DISTINCT lower(e.staff_name)) FROM evaluations e WHERE e.visit_id=v.id AND e.status='submitted') staff,
-    (SELECT COALESCE(SUM(e.score),0) FROM evaluations e WHERE e.visit_id=v.id AND e.status='submitted') sum_score,
-    (SELECT COALESCE(SUM(e.max_score),0) FROM evaluations e WHERE e.visit_id=v.id AND e.status='submitted') sum_max
+    (SELECT json_array(SUM(e.status='submitted'), SUM(e.status='draft'), COUNT(DISTINCT CASE WHEN e.status='submitted' THEN lower(e.staff_name) END),
+       SUM(CASE WHEN e.status='submitted' THEN e.score END), SUM(CASE WHEN e.status='submitted' THEN e.max_score END)) FROM evaluations e WHERE e.visit_id=v.id) agg
   FROM visits v JOIN trainers t ON t.id=v.trainer_id JOIN stores st ON st.id=v.store_id`;
+// The per-visit counts come back as one small JSON array (one pass over the visit's evaluations instead of five).
+const visitRows = (rows) => rows.map(({ agg, ...v }) => {
+  const [evals, drafts, staff, sum_score, sum_max] = JSON.parse(agg || "[]");
+  return { ...v, evals: evals || 0, drafts: drafts || 0, staff: staff || 0, sum_score: sum_score || 0, sum_max: sum_max || 0 };
+});
+// Long lists are served in pages of PAGE rows (newest first, ?before=<last id>) so no single response grows with history.
+const PAGE = 500;
+const beforeId = (url) => { const n = Math.floor(Number(url.searchParams.get("before"))); return n > 0 ? n : Number.MAX_SAFE_INTEGER; };
 
 // Weakest areas / notes look at the latest 2,000 submitted evaluations in the period (date-indexed), so their cost stays small however much data builds up.
-const WEAK_SQL = (extra = "") => `SELECT p.name position, s.title section, SUM(es.max) answered, ROUND(100.0*SUM(es.score)/SUM(es.max),1) pct
-    FROM (SELECT e.id FROM evaluations e WHERE ${RE()} ${extra} ORDER BY e.submitted_at DESC LIMIT 2000) r
-    JOIN eval_sections es ON es.evaluation_id=r.id JOIN sections s ON s.id=es.section_id JOIN positions p ON p.id=s.position_id
-    GROUP BY s.id HAVING SUM(es.max)>=5 ORDER BY pct ASC LIMIT 8`;
+// (answers are summed per section first, then the 8 results get their names: looking names up for every answer doubled the reads)
+const WEAK_SQL = (extra = "") => `SELECT p.name position, s.title section, x.answered, x.pct
+    FROM (SELECT es.section_id, SUM(es.max) answered, ROUND(100.0*SUM(es.score)/SUM(es.max),1) pct
+          FROM (SELECT e.id FROM evaluations e WHERE ${RE()} ${extra} ORDER BY e.submitted_at DESC LIMIT 2000) r
+          JOIN eval_sections es ON es.evaluation_id=r.id GROUP BY es.section_id HAVING SUM(es.max)>=5 ORDER BY pct ASC LIMIT 8) x
+    JOIN sections s ON s.id=x.section_id JOIN positions p ON p.id=s.position_id ORDER BY x.pct ASC`;
 
 const NOTES_SQL = (extra = "") => `SELECT e.id,e.staff_name,e.improvement_notes,e.submitted_at,p.name position,t.name trainer_name,st.name store_name,st.username store_code
     FROM evaluations e JOIN positions p ON p.id=e.position_id JOIN stores st ON st.id=e.store_id LEFT JOIN trainers t ON t.id=e.trainer_id
@@ -319,7 +334,7 @@ const NOTES_SQL = (extra = "") => `SELECT e.id,e.staff_name,e.improvement_notes,
 async function aggregate(env, from, to, trainerId = null) {
   const A = [from, to, trainerId];
   const who = "AND (?3 IS NULL OR e.trainer_id=?3)";
-  const [trainers, stores, positions, visitAgg, evalAgg, posAgg, weakest, notes, misc] = await env.DB.batch([
+  const [trainers, stores, positions, visitAgg, evalAgg, posAgg, weakest, notes, misc, trPosAgg] = await env.DB.batch([
     env.DB.prepare("SELECT id,employee_id,name,designation,status,created_at,approved_at,last_login,last_visit_at FROM trainers WHERE (?1 IS NULL OR id=?1)").bind(trainerId),
     env.DB.prepare("SELECT id,name,username,area_manager,rom,region,city,active,last_visit_at FROM stores WHERE active=1 ORDER BY username COLLATE NOCASE LIMIT 400"),
     env.DB.prepare("SELECT id,name FROM positions WHERE active=1 ORDER BY sort,id"),
@@ -327,15 +342,24 @@ async function aggregate(env, from, to, trainerId = null) {
     // grouped by (trainer, store) — at most trainers x stores rows — so the Worker's own loop stays tiny
     env.DB.prepare(`SELECT e.trainer_id, e.store_id, COUNT(*) n, SUM(e.score) sc, SUM(e.max_score) mx, SUM(e.trained_count) tr, COUNT(DISTINCT lower(e.staff_name)) staff
                     FROM evaluations e WHERE ${RE()} ${who} GROUP BY e.trainer_id, e.store_id`).bind(...A),
-    env.DB.prepare(`SELECT e.position_id, COUNT(*) n, SUM(e.score) sc, SUM(e.max_score) mx FROM evaluations e WHERE ${RE()} ${who} GROUP BY e.position_id`).bind(...A),
+    // per position: people verified (a person = name at a store), training received, fully trained, strong / needs coaching
+    env.DB.prepare(`SELECT e.position_id, COUNT(*) n, SUM(e.score) sc, SUM(e.max_score) mx, SUM(e.trained_count) tr,
+                      COUNT(DISTINCT e.store_id || '|' || lower(trim(e.staff_name))) staff, COUNT(DISTINCT e.store_id) stores,
+                      SUM(CASE WHEN e.trained_count >= e.max_score THEN 1 ELSE 0 END) full_trained,
+                      SUM(CASE WHEN e.score * 100 >= 85 * e.max_score THEN 1 ELSE 0 END) strong,
+                      SUM(CASE WHEN e.score * 100 < 65 * e.max_score THEN 1 ELSE 0 END) low
+                    FROM evaluations e WHERE ${RE()} ${who} GROUP BY e.position_id`).bind(...A),
     env.DB.prepare(WEAK_SQL(who)).bind(...A),
     env.DB.prepare(NOTES_SQL(who)).bind(...A),
     env.DB.prepare("SELECT (SELECT COUNT(*) FROM trainers WHERE status='pending') pending, (SELECT COUNT(*) FROM trainers WHERE status='approved') approved, (SELECT COUNT(*) FROM evaluations WHERE status='draft') drafts"),
+    // verification by trainer and position: evaluations, people and average score for each pair
+    env.DB.prepare(`SELECT e.trainer_id, e.position_id, COUNT(*) n, SUM(e.score) sc, SUM(e.max_score) mx, COUNT(DISTINCT e.store_id || '|' || lower(trim(e.staff_name))) staff
+                    FROM evaluations e WHERE ${RE()} ${who} GROUP BY e.trainer_id, e.position_id`).bind(...A),
   ]);
 
   const T = new Map(trainers.results.map((t) => [t.id, { ...t, last_visit: t.last_visit_at, visits: 0, stores: new Set(), evaluations: 0, staff_evaluated: 0, sum_score: 0, sum_max: 0, sum_trained: 0 }]));
   const S = new Map(stores.results.map((x) => [x.id, { ...x, last_visit: x.last_visit_at, visits: 0, evaluations: 0, sum_score: 0, sum_max: 0 }]));
-  const P = new Map(positions.results.map((x) => [x.id, { id: x.id, name: x.name, evaluations: 0, sc: 0, mx: 0 }]));
+  const P = new Map(positions.results.map((x) => [x.id, { id: x.id, name: x.name, evaluations: 0, sc: 0, mx: 0, tr: 0, staff: 0, stores: 0, full_trained: 0, strong: 0, low: 0 }]));
   const tot = { visits: 0, evaluations: 0, sc: 0, mx: 0, tr: 0 };
   for (const r of visitAgg.results) {
     tot.visits += r.n;
@@ -347,7 +371,7 @@ async function aggregate(env, from, to, trainerId = null) {
     const t = T.get(r.trainer_id); if (t) { t.evaluations += r.n; t.staff_evaluated += r.staff; t.sum_score += r.sc || 0; t.sum_max += r.mx || 0; t.sum_trained += r.tr || 0; }
     const st = S.get(r.store_id); if (st) { st.evaluations += r.n; st.sum_score += r.sc || 0; st.sum_max += r.mx || 0; }
   }
-  for (const r of posAgg.results) { const p = P.get(r.position_id); if (p) { p.evaluations += r.n; p.sc += r.sc || 0; p.mx += r.mx || 0; } }
+  for (const r of posAgg.results) { const p = P.get(r.position_id); if (p) { p.evaluations += r.n; p.sc += r.sc || 0; p.mx += r.mx || 0; p.tr += r.tr || 0; p.staff += r.staff || 0; p.stores += r.stores || 0; p.full_trained += r.full_trained || 0; p.strong += r.strong || 0; p.low += r.low || 0; } }
   const r1 = (a, b) => (b ? Math.round((1000 * a) / b) / 10 : null);
   const byStore = [...S.values()];
   return {
@@ -357,7 +381,8 @@ async function aggregate(env, from, to, trainerId = null) {
       avg_pct: r1(tot.sc, tot.mx), trained_pct: r1(tot.tr, tot.mx), score: tot.sc, max: tot.mx, trained: tot.tr,
     },
     byTrainer: [...T.values()].map(({ stores: set, last_visit_at, ...t }) => ({ ...t, stores_visited: set.size })),
-    byPosition: [...P.values()].map((p) => ({ id: p.id, name: p.name, evaluations: p.evaluations, avg_pct: r1(p.sc, p.mx) })),
+    byPosition: [...P.values()].map((p) => ({ id: p.id, name: p.name, evaluations: p.evaluations, avg_pct: r1(p.sc, p.mx), trained_pct: r1(p.tr, p.mx), staff: p.staff, stores: p.stores, full_trained: p.full_trained, strong: p.strong, low: p.low })),
+    byTrainerPosition: trPosAgg.results.map((r) => ({ trainer_id: r.trainer_id, position_id: r.position_id, evaluations: r.n, staff: r.staff, score: r.sc || 0, max: r.mx || 0, avg_pct: r1(r.sc || 0, r.mx || 0) })),
     byStore, weakest: weakest.results, notes: notes.results,
   };
 }
@@ -372,7 +397,7 @@ async function trainerDetail(env, id, from, to) {
     env.DB.prepare(`${VISITS_SQL} WHERE v.trainer_id=?3 AND ${RV()} ORDER BY v.id DESC LIMIT 1000`).bind(from, to, id).all(),
   ]);
   if (!agg.byTrainer[0]) throw new HttpError(404, "Trainer not found");
-  return { trainer: agg.byTrainer[0], visits: visits.results, weakest: agg.weakest, notes: agg.notes, storesTotal: agg.totals.stores };
+  return { trainer: agg.byTrainer[0], visits: visitRows(visits.results), weakest: agg.weakest, notes: agg.notes, storesTotal: agg.totals.stores };
 }
 
 // ----- admin: ordering -----
@@ -414,24 +439,101 @@ async function handle(request, env, ctx) {
   if (method !== "GET" && method !== "HEAD" && !(request.headers.get("content-type") || "").includes("application/json")) throw bad("Expected JSON");
   let m;
 
+  if (path.startsWith("/api/backup-file/") && method === "GET") { const r = await backupFileRoute(path, env); if (r) return r; throw new HttpError(404, "Not found"); }
+  if (path === "/api/designations" && method === "GET") return Desig.publicList(env, url, json);
+  if (path.startsWith("/api/quiz/")) { const r = await lmsPublic({ path, method, request, env, ctx, bad, HttpError, json, str }); if (r) return r; throw new HttpError(404, "Not found"); }
   if (path === "/api/login" && method === "POST") return login(env, request, ctx);
   if (path === "/api/signup" && method === "POST") return signup(env, request, ctx);
   if (path === "/api/logout" && method === "POST") return json({ ok: true }, 200, { "set-cookie": cookieHeader(request, "", 0) });
 
   const session = await readSession(env, request);
-  if (path === "/api/me") return json(session ? { role: session.role, trainer: session.trainer || null } : { role: null });
+  // features: switches set per Worker (LMS_UPLOAD=1 turns on the LMS upload tab; it is on for the test site only until approved)
+  if (path === "/api/me") return json(session ? { role: session.role, trainer: session.trainer || null, features: { lmsUpload: env.LMS_UPLOAD === "1" } } : { role: null });
   if (!session) throw new HttpError(401, "Please sign in");
   const isAdmin = session.role === "admin";
   const needAdmin = () => { if (!isAdmin) throw new HttpError(403, "Admin only"); };
   const needTrainer = () => { if (isAdmin) throw new HttpError(403, "This action is done from a trainer account"); };
   const body = () => request.json().catch(() => { throw bad("Invalid JSON"); });
-  const from = ts(url.searchParams.get("from")), to = ts(url.searchParams.get("to"));
+  // No period = all time. Open-ended bounds are filled in (instead of "?1 IS NULL OR ...") so SQLite can use the date indexes:
+  // "x IS NULL OR col >= x" makes it scan the whole table, which would grow the reads with every month of history.
+  const from = ts(url.searchParams.get("from")) || T_MIN, to = ts(url.searchParams.get("to")) || T_MAX;
+  const wide = from === T_MIN && to === T_MAX;
 
   // --- onboarding / NPD / coaching / people development / store visit reports ---
   if (/^\/api\/(modules|records|coaching|home|sv|npd-products)(\/|$)/.test(path)) {
-    const r = await moduleRoutes({ path, method, url, env, session, isAdmin, from, to, body, bad, HttpError, json, str, evaluation: (id) => evaluationDetail(env, session, id) });
+    const r = await moduleRoutes({ path, method, url, env, session, isAdmin, from, to, wide, page: PAGE, before: beforeId(url), body, bad, HttpError, json, str, evaluation: (id) => evaluationDetail(env, session, id) });
     if (r) return r;
   }
+
+  // --- verification by topic (read-only): which topics (form sections) were verified, by whom, for how many staff, how well ---
+  // Admin: everyone, or ?trainer=<id>. Trainer: always only their own. Skipped / not-applicable sections have no result row, so they never count.
+  if (path === "/api/verify/topics" && method === "GET") {
+    const tid = isAdmin ? (Math.floor(Number(url.searchParams.get("trainer"))) || null) : session.trainer.id;
+    const A = [from, to, tid];
+    // One pass over the answers, grouped by trainer and topic; the per-topic totals and the trainer list are added up from it
+    // (three separate passes, each looking up names for every answer, used ~15k reads per call; this uses ~9k)
+    const [cells, catalog] = await env.DB.batch([
+      env.DB.prepare(`SELECT x.trainer_id, t.name trainer_name, x.section_id, s.title, p.id position_id, p.name position, x.n, x.sc, x.mx
+        FROM (SELECT e.trainer_id, es.section_id, COUNT(*) n, SUM(es.score) sc, SUM(es.max) mx FROM evaluations e JOIN eval_sections es ON es.evaluation_id=e.id
+              WHERE ${RE()} AND (?3 IS NULL OR e.trainer_id=?3) GROUP BY e.trainer_id, es.section_id) x
+        JOIN sections s ON s.id=x.section_id JOIN positions p ON p.id=s.position_id LEFT JOIN trainers t ON t.id=x.trainer_id`).bind(...A),
+      // every active topic of the positions this trainer (or anyone) evaluated in the period: lets the page show topics not verified yet
+      env.DB.prepare(`SELECT s.id section_id, s.title, p.id position_id, p.name position, s.sort FROM sections s JOIN positions p ON p.id=s.position_id
+                      WHERE s.active=1 AND p.active=1 AND p.id IN (SELECT DISTINCT e.position_id FROM evaluations e WHERE ${RE()} AND (?3 IS NULL OR e.trainer_id=?3))
+                      AND EXISTS (SELECT 1 FROM items i WHERE i.section_id=s.id AND i.active=1 AND i.kind='question') ORDER BY p.sort, s.sort`).bind(...A),
+    ]);
+    const r1 = (a, b) => (b ? Math.round((1000 * a) / b) / 10 : null);
+    const bySec = new Map(), names = new Map();
+    for (const c of cells.results) {
+      if (c.trainer_id != null) names.set(c.trainer_id, c.trainer_name);
+      const t = bySec.get(c.section_id) || { section_id: c.section_id, title: c.title, position_id: c.position_id, position: c.position, staff: 0, trainers: 0, sc: 0, mx: 0 };
+      t.staff += c.n; t.trainers += 1; t.sc += c.sc || 0; t.mx += c.mx || 0; bySec.set(c.section_id, t);
+    }
+    return json({
+      topics: [...bySec.values()].map((t) => ({ ...t, pct: r1(t.sc, t.mx) })),
+      matrix: cells.results.map((m) => ({ trainer_id: m.trainer_id, section_id: m.section_id, n: m.n, sc: m.sc, mx: m.mx, pct: r1(m.sc, m.mx) })),
+      trainers: [...names].map(([id, name]) => ({ id, name })).sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, { sensitivity: "base" })),
+      catalog: catalog.results,
+    });
+  }
+
+  // --- dashboard charts (read-only): weekly trend, per-store scores, weakest areas, coaching topics, workshop per trainer ---
+  if (path === "/api/home/charts" && method === "GET") {
+    const tid = isAdmin ? null : session.trainer.id;
+    const A = [from, to, tid];
+    const wk = (col) => `date(${col}, 'weekday 6', '-6 days')`;            // week starting Sunday (Sunday–Saturday)
+    const [trendEv, trendSv, trendRec, stores, evStore, svStore, visStore, weakest, topics, workshop] = await env.DB.batch([
+      env.DB.prepare(`SELECT ${wk("e.submitted_at")} wk, COUNT(*) n, SUM(e.score) sc, SUM(e.max_score) mx FROM evaluations e WHERE ${RE()} AND (?3 IS NULL OR e.trainer_id=?3) GROUP BY wk ORDER BY wk`).bind(...A),
+      env.DB.prepare(`SELECT ${wk("r.created_at")} wk, COUNT(r.overall_score) n, SUM(r.overall_score) sm FROM sv_reports r WHERE r.created_at >= ?1 AND r.created_at < ?2 AND (?3 IS NULL OR r.trainer_id=?3) GROUP BY wk ORDER BY wk`).bind(...A),
+      env.DB.prepare(`SELECT ${wk("r.created_at")} wk, COUNT(r.pct) n, SUM(r.pct) sm FROM records r WHERE r.created_at >= ?1 AND r.created_at < ?2 AND (?3 IS NULL OR r.created_by=?3) GROUP BY wk ORDER BY wk`).bind(...A),
+      env.DB.prepare("SELECT id, username code, name, region, area_manager FROM stores WHERE active=1"),
+      env.DB.prepare(`SELECT e.store_id, COUNT(*) n, SUM(e.score) sc, SUM(e.max_score) mx FROM evaluations e WHERE ${RE()} AND (?3 IS NULL OR e.trainer_id=?3) GROUP BY e.store_id`).bind(...A),
+      env.DB.prepare(`SELECT r.store_id, COUNT(r.overall_score) n, SUM(r.overall_score) sm FROM sv_reports r WHERE r.created_at >= ?1 AND r.created_at < ?2 AND (?3 IS NULL OR r.trainer_id=?3) GROUP BY r.store_id`).bind(...A),
+      env.DB.prepare(`SELECT v.store_id, COUNT(*) n FROM visits v WHERE ${RV()} AND (?3 IS NULL OR v.trainer_id=?3) GROUP BY v.store_id`).bind(...A),
+      env.DB.prepare(WEAK_SQL("AND (?3 IS NULL OR e.trainer_id=?3)")).bind(...A),
+      env.DB.prepare(`SELECT json_extract(r.data,'$.topic') topic, COUNT(*) n, ROUND(AVG(r.pct),1) avg FROM records r WHERE r.module='coaching' AND r.created_at >= ?1 AND r.created_at < ?2 AND (?3 IS NULL OR r.created_by=?3) GROUP BY lower(trim(json_extract(r.data,'$.topic'))) ORDER BY n DESC LIMIT 10`).bind(...A),
+      env.DB.prepare(`SELECT w.trainer_id tid, COUNT(*) n FROM workshop_entries w WHERE w.created_at >= ?1 AND w.created_at < ?2 AND (?3 IS NULL OR w.trainer_id=?3) GROUP BY w.trainer_id`).bind(...A),
+    ]);
+    const weeks = new Map();
+    const W = (k) => { if (!weeks.has(k)) weeks.set(k, { wk: k, ver: null, sv: null, rec: null, n_ver: 0, n_sv: 0, n_rec: 0 }); return weeks.get(k); };
+    const r1 = (a, b) => (b ? Math.round((1000 * a) / b) / 10 : null);
+    for (const r of trendEv.results) { const w = W(r.wk); w.ver = r1(r.sc, r.mx); w.n_ver = r.n; }
+    for (const r of trendSv.results) if (r.n) { const w = W(r.wk); w.sv = Math.round((10 * r.sm) / r.n) / 10; w.n_sv = r.n; }
+    for (const r of trendRec.results) if (r.n) { const w = W(r.wk); w.rec = Math.round((10 * r.sm) / r.n) / 10; w.n_rec = r.n; }
+    const ev = new Map(evStore.results.map((r) => [r.store_id, r])), sv = new Map(svStore.results.map((r) => [r.store_id, r])), vi = new Map(visStore.results.map((r) => [r.store_id, r.n]));
+    return json({
+      trend: [...weeks.values()].sort((a, b) => a.wk.localeCompare(b.wk)),
+      stores: stores.results.map((s) => ({ ...s, visits: vi.get(s.id) || 0, evals: ev.get(s.id)?.n || 0, ev_pct: ev.get(s.id) ? r1(ev.get(s.id).sc, ev.get(s.id).mx) : null,
+        sv_n: sv.get(s.id)?.n || 0, sv_pct: sv.get(s.id)?.n ? Math.round((10 * sv.get(s.id).sm) / sv.get(s.id).n) / 10 : null })),
+      weakest: weakest.results, topics: topics.results.filter((t) => t.topic), workshop: workshop.results,
+    });
+  }
+
+  // --- LMS quizzes (admin writes them, trainers run them by QR code) ---
+  if (path === "/api/lms-reminders" || path === "/api/lms-reminders/preview") { const r = await lmsReminderRoutes({ path, method, env, isAdmin, body, bad, HttpError, json, str }); if (r) return r; throw new HttpError(404, "Not found"); }
+  if (path.startsWith("/api/lms/") || path.startsWith("/api/admin/lms/")) { const r = await lmsRoutes({ path, method, url, env, session, isAdmin, body, bad, HttpError, json, str, from, to }); if (r) return r; throw new HttpError(404, "Not found"); }
+  // --- workshop / projects (own table; not part of any dashboard) ---
+  if (path === "/api/workshop" || path.startsWith("/api/workshop/")) return workshopRoutes({ path, method, url, env, session, isAdmin, body, bad, HttpError, json, str });
 
   // --- shared reads ---
   if (path === "/api/positions" && method === "GET") return json(await listPositions(env));
@@ -466,8 +568,8 @@ async function handle(request, env, ctx) {
   if (path === "/api/visits" && method === "GET") {
     const tid = isAdmin ? (url.searchParams.get("trainer") ? +url.searchParams.get("trainer") : null) : session.trainer.id;
     const more = url.searchParams.get("all") === "1";
-    const limit = more ? 2000 : isAdmin ? 300 : 60;   // newest first; older rows load on request (keeps responses small and fast)
-    return json((await env.DB.prepare(`${VISITS_SQL} WHERE (?3 IS NULL OR v.trainer_id=?3) AND ${RV()} ORDER BY v.id DESC LIMIT ${limit}`).bind(from, to, tid).all()).results);
+    const limit = more ? PAGE : isAdmin ? 300 : 60;   // newest first; older rows load on request, a page at a time (keeps every response small)
+    return json(visitRows((await env.DB.prepare(`${VISITS_SQL} WHERE (?3 IS NULL OR v.trainer_id=?3) AND ${RV("v", wide)} AND v.id < ?4 ORDER BY v.id DESC LIMIT ${limit}`).bind(from, to, tid, beforeId(url)).all()).results));
   }
   if (path === "/api/visits" && method === "POST") {
     needTrainer();
@@ -487,7 +589,7 @@ async function handle(request, env, ctx) {
   if ((m = path.match(/^\/api\/visits\/(\d+)$/))) {
     const id = +m[1];
     if (method === "GET") {
-      const [v, evs, staff] = await env.DB.batch([
+      const [v, evs, staff, coach, weak] = await env.DB.batch([
         env.DB.prepare(`${VISITS_SQL} WHERE v.id=?`).bind(id),
         env.DB.prepare(
           `SELECT e.id,e.staff_name,e.staff_code,e.status,e.score,e.max_score,e.trained_count,e.submitted_at,e.created_at,e.improvement_notes,p.name position_name
@@ -496,10 +598,17 @@ async function handle(request, env, ctx) {
         env.DB.prepare(
           `SELECT staff_name name, MAX(staff_code) code, position_id, MAX(created_at) last_at FROM evaluations
            WHERE store_id=(SELECT store_id FROM visits WHERE id=?) GROUP BY lower(staff_name), position_id ORDER BY last_at DESC LIMIT 300`).bind(id),
+        // coaching needs raised in this visit (they live in the Coaching tab)
+        env.DB.prepare(`SELECT id, name, emp_id, pct, json_extract(data,'$.topic') topic, json_extract(data,'$.details') details, json_extract(data,'$.evaluation_id') evaluation_id, created_at FROM records WHERE module='coaching' AND json_extract(data,'$.visit_id')=? ORDER BY id`).bind(id),
+        // the weakest topics of each evaluation in this visit, to suggest what coaching is needed
+        env.DB.prepare(`SELECT es.evaluation_id, s.title, es.score, es.max FROM eval_sections es JOIN sections s ON s.id=es.section_id JOIN evaluations e ON e.id=es.evaluation_id
+           WHERE e.visit_id=? AND e.status='submitted' AND es.max > 0 AND es.score < es.max ORDER BY es.evaluation_id, 1.0*es.score/es.max`).bind(id),
       ]);
-      const visit = v.results[0];
+      const visit = visitRows(v.results)[0];
       if (!visit || (!isAdmin && visit.trainer_id !== session.trainer.id)) throw new HttpError(404, "Visit not found");
-      return json({ visit, evaluations: evs.results, staff: staff.results });
+      const gaps = new Map();
+      for (const w of weak.results) { if (!gaps.has(w.evaluation_id)) gaps.set(w.evaluation_id, []); gaps.get(w.evaluation_id).push({ title: w.title, pct: Math.round((1000 * w.score) / w.max) / 10 }); }
+      return json({ visit, evaluations: evs.results.map((e) => ({ ...e, gaps: (gaps.get(e.id) || []).slice(0, 3) })), staff: staff.results, coaching: coach.results });
     }
     const own = await env.DB.prepare("SELECT trainer_id,store_id,status FROM visits WHERE id=?").bind(id).first();
     if (!own || (!isAdmin && own.trainer_id !== session.trainer.id)) throw new HttpError(404, "Visit not found");
@@ -523,6 +632,22 @@ async function handle(request, env, ctx) {
       return json({ ok: true });
     }
   }
+  // coaching given on the spot during a Verification visit: becomes a Coaching record of the visiting trainer (done, with its verification %)
+  if ((m = path.match(/^\/api\/visits\/(\d+)\/coaching$/)) && method === "POST") {
+    const id = +m[1];
+    const v = await env.DB.prepare(`SELECT v.trainer_id, t.name trainer_name, s.username code, s.name store, s.area_manager, s.rom, s.city, s.region
+      FROM visits v JOIN trainers t ON t.id=v.trainer_id JOIN stores s ON s.id=v.store_id WHERE v.id=?`).bind(id).first();
+    if (!v || (!isAdmin && v.trainer_id !== session.trainer.id)) throw new HttpError(404, "Visit not found");
+    const b = await body();
+    const name = str(b.name, 120, "Employee name", { required: true }), topic = str(b.topic, 120, "Coaching topic", { required: true });
+    const pctV = b.pct === "" || b.pct == null ? NaN : Number(b.pct);
+    if (!Number.isFinite(pctV) || pctV < 0 || pctV > 100) throw bad("Verification % after coaching must be a number from 0 to 100");
+    const d = Object.fromEntries(Object.entries({ branch: `${v.code} · ${v.store}`, am: v.area_manager, rom: v.rom, city: v.city, region: v.region, topic, details: str(b.details, 1000, "Coaching given"), visit_id: id })
+      .filter(([, x]) => x !== "" && x != null));
+    const r = await env.DB.prepare("INSERT INTO records (module,kind,emp_id,name,pct,data,created_by,created_by_name) VALUES ('coaching','',?,?,?,?,?,?)")
+      .bind(str(b.emp_id, 40, "Employee ID") || null, name, Math.round(pctV * 10) / 10, JSON.stringify(d), v.trainer_id, v.trainer_name).run();
+    return json({ id: r.meta.last_row_id }, 201);
+  }
   if ((m = path.match(/^\/api\/visits\/(\d+)\/finish$/)) && method === "POST") {
     needTrainer();
     const id = +m[1];
@@ -540,14 +665,24 @@ async function handle(request, env, ctx) {
   }
 
   // --- evaluations ---
+  // staff evaluated for one position in the period (same rules as the dashboard: submitted, by submission date), newest first, paged
+  if (path === "/api/evals" && method === "GET" && url.searchParams.get("position")) {
+    const pos = Math.floor(Number(url.searchParams.get("position"))) || 0;
+    return json((await env.DB.prepare(
+      `SELECT e.id,e.staff_name,e.staff_code,e.score,e.max_score,e.trained_count,e.submitted_at,e.store_id,st.name store_name,st.username store_code,t.name trainer_name
+       FROM evaluations e JOIN stores st ON st.id=e.store_id LEFT JOIN trainers t ON t.id=e.trainer_id
+       WHERE e.position_id=?4 AND (?2 IS NULL OR e.trainer_id=?2) AND e.status='submitted' AND e.submitted_at >= ?1 AND e.submitted_at < ?3 AND e.id < ?5
+       ORDER BY e.id DESC LIMIT ${PAGE}`
+    ).bind(from, isAdmin ? null : session.trainer.id, to, pos, beforeId(url)).all()).results);
+  }
   if (path === "/api/evals" && method === "GET") {
     const full = url.searchParams.get("full") === "1";
     return json((await env.DB.prepare(
       `SELECT e.id,e.staff_name,e.staff_code,e.status,e.score,e.max_score,e.trained_count,e.created_at,e.submitted_at,${full ? "e.improvement_notes" : "substr(e.improvement_notes,1,200) improvement_notes"},e.position_id,e.visit_id,e.trainer_id,p.name position_name,
               st.id store_id,st.name store_name,st.username store_code,st.area_manager,st.rom,st.region,st.city,t.name trainer_name,t.employee_id trainer_employee_id
        FROM evaluations e JOIN positions p ON p.id=e.position_id JOIN stores st ON st.id=e.store_id LEFT JOIN trainers t ON t.id=e.trainer_id
-       WHERE (?2 IS NULL OR e.trainer_id=?2) AND (?1 IS NULL OR e.created_at >= ?1) AND (?3 IS NULL OR e.created_at < ?3) ORDER BY e.id DESC LIMIT ${full || url.searchParams.get("all") === "1" ? 2000 : 300}`
-    ).bind(from, isAdmin ? null : session.trainer.id, to).all()).results);
+       WHERE (?2 IS NULL OR e.trainer_id=?2) AND ${wide ? "+" : ""}e.created_at >= ?1 AND ${wide ? "+" : ""}e.created_at < ?3 AND e.id < ?4 ORDER BY e.id DESC LIMIT ${full || url.searchParams.get("all") === "1" ? PAGE : 300}`
+    ).bind(from, isAdmin ? null : session.trainer.id, to, beforeId(url)).all()).results);
   }
   if (path === "/api/evals" && method === "POST") {
     needTrainer();
@@ -594,6 +729,44 @@ async function handle(request, env, ctx) {
   needAdmin();
 
   if (path === "/api/admin/summary" && method === "GET") return json(await summary(env, from, to));
+  // visit coverage and repeats: where trainers keep going back, who is evaluated again and again, and which stores get no visit
+  if (path === "/api/admin/coverage" && method === "GET") {
+    const A = [from, to];
+    const P = "e.store_id || '|' || lower(trim(e.staff_name))";
+    const [stores, pairs, staff, trainers, evStore] = await env.DB.batch([
+      env.DB.prepare(`SELECT s.id, s.username code, s.name, s.region, s.city, s.area_manager, s.last_visit_at,
+          COUNT(v.id) visits, COUNT(DISTINCT v.trainer_id) trainers, MAX(v.started_at) last_in_period
+        FROM stores s LEFT JOIN visits v ON v.store_id=s.id AND ${RV()} WHERE s.active=1 GROUP BY s.id`).bind(...A),
+      // the same trainer at the same store more than once
+      env.DB.prepare(`SELECT v.trainer_id, t.name trainer, v.store_id, s.username code, s.name store, COUNT(*) visits, MIN(v.started_at) first_at, MAX(v.started_at) last_at
+        FROM visits v JOIN trainers t ON t.id=v.trainer_id JOIN stores s ON s.id=v.store_id WHERE ${RV()} GROUP BY v.trainer_id, v.store_id HAVING COUNT(*) > 1 ORDER BY visits DESC, last_at DESC LIMIT 200`).bind(...A),
+      // the same person evaluated more than once
+      env.DB.prepare(`SELECT MAX(e.staff_name) name, e.store_id, s.username code, s.name store, COUNT(*) times, COUNT(DISTINCT e.visit_id) visits,
+          GROUP_CONCAT(DISTINCT p.name) positions, GROUP_CONCAT(DISTINCT t.name) trainers, ROUND(100.0*SUM(e.score)/NULLIF(SUM(e.max_score),0),1) pct,
+          MIN(e.submitted_at) first_at, MAX(e.submitted_at) last_at
+        FROM evaluations e JOIN stores s ON s.id=e.store_id JOIN positions p ON p.id=e.position_id JOIN trainers t ON t.id=e.trainer_id
+        WHERE ${RE()} GROUP BY ${P} HAVING COUNT(*) > 1 ORDER BY times DESC, last_at DESC LIMIT 300`).bind(...A),
+      env.DB.prepare(`SELECT t.id, t.name, COUNT(v.id) visits, COUNT(DISTINCT v.store_id) stores FROM trainers t JOIN visits v ON v.trainer_id=t.id AND ${RV()} GROUP BY t.id`).bind(...A),
+      env.DB.prepare(`SELECT e.store_id, e.trainer_id, COUNT(*) n, COUNT(DISTINCT ${P}) people FROM evaluations e WHERE ${RE()} GROUP BY e.store_id, e.trainer_id`).bind(...A),
+    ]);
+    const evByStore = new Map(), evByTrainer = new Map();
+    for (const r of evStore.results) {
+      const s = evByStore.get(r.store_id) || { n: 0, people: 0 }; s.n += r.n; s.people += r.people; evByStore.set(r.store_id, s);
+      const t = evByTrainer.get(r.trainer_id) || { n: 0, people: 0 }; t.n += r.n; t.people += r.people; evByTrainer.set(r.trainer_id, t);
+    }
+    const top = new Map();   // each trainer's most-visited store
+    for (const p of pairs.results) if (!top.has(p.trainer_id)) top.set(p.trainer_id, p);
+    return json({
+      stores: stores.results.map((s) => ({ ...s, evaluations: evByStore.get(s.id)?.n || 0, people: evByStore.get(s.id)?.people || 0 })),
+      pairs: pairs.results, staff: staff.results,
+      trainers: trainers.results.map((t) => ({ ...t, repeat_visits: t.visits - t.stores, top_store: top.get(t.id) ? `${top.get(t.id).code} · ${top.get(t.id).store}` : null, top_visits: top.get(t.id)?.visits || 1,
+        evaluations: evByTrainer.get(t.id)?.n || 0, people: evByTrainer.get(t.id)?.people || 0 })),
+    });
+  }
+  if (path === "/api/admin/designations" || path.startsWith("/api/admin/designations/")) return Desig.adminRoutes({ path, method, env, body, bad, HttpError, json, str });
+  if (path === "/api/admin/backup" && method === "POST") {
+    try { return json(await emailBackup(env, "manual", url.origin)); } catch (e) { throw new HttpError(502, `The backup was not sent: ${e.message}`); }
+  }
 
   // trainers
   if (path === "/api/admin/trainers" && method === "GET") {
@@ -605,6 +778,10 @@ async function handle(request, env, ctx) {
     if (method === "PATCH") {
       const b = await body();
       const status = ["pending", "approved", "disabled"].includes(b.status) ? b.status : null;
+      if (b.designation != null) {   // from the list; a trainer may keep a designation typed before the list existed
+        const cur = await env.DB.prepare("SELECT designation FROM trainers WHERE id=?").bind(id).first();
+        b.designation = await Desig.checkDesignation(env, "trainer", b.designation, { current: cur?.designation, required: true, bad });
+      }
       let eid = null;
       if (b.employee_id != null) {
         eid = str(b.employee_id, 30, "Employee ID", { required: true, min: 2 });
@@ -750,17 +927,37 @@ async function handle(request, env, ctx) {
   throw new HttpError(404, "Not found");
 }
 
+// The heaviest dashboard reads are reused for 60 seconds for the same person and the same period (D1 free plan: 5M rows read a day).
+// Any change (POST/PATCH/PUT/DELETE) handled here clears them, so people see their own changes straight away.
+const MEMO = new Map(), MEMO_MS = 60000;
+const MEMO_PATHS = new Set(["/api/verify/topics", "/api/home/charts", "/api/home/summary", "/api/admin/summary", "/api/admin/coverage"]);
+
 export default {
   async fetch(request, env, ctx) {
-    const { pathname } = new URL(request.url);
+    const { pathname, search } = new URL(request.url);
     if (!pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+    if (request.method !== "GET") MEMO.clear();
+    const memoKey = request.method === "GET" && MEMO_PATHS.has(pathname) ? `${pathname}${search}|${request.headers.get("cookie") || ""}` : null;
+    if (memoKey) {
+      const hit = MEMO.get(memoKey);
+      if (hit && Date.now() - hit.at < MEMO_MS) return new Response(hit.body, { headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+    }
     try {
       if (!env.SESSION_SECRET) throw new HttpError(500, "SESSION_SECRET is not configured");
-      return await handle(request, env, ctx);
+      const res = await handle(request, env, ctx);
+      if (memoKey && res.status === 200) {
+        if (MEMO.size > 300) MEMO.clear();
+        MEMO.set(memoKey, { at: Date.now(), body: await res.clone().text() });
+      }
+      return res;
     } catch (e) {
       if (e instanceof HttpError) return json({ error: e.message }, e.status);
       console.error(e);
       return json({ error: "Something went wrong" }, 500);
     }
+  },
+  // nightly backup (cron in wrangler.jsonc)
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(emailBackup(env).then((r) => console.log("backup sent", JSON.stringify(r)), (e) => console.error("backup failed", e?.message || e)));
   },
 };

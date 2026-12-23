@@ -20,5 +20,21 @@
   ],
   // Runs the Worker next to the database, so the several queries per request are not made across the world
   "placement": { "mode": "smart" },
-  "vars": { "ADMIN_USERNAME": "admin" }
+  // Nightly data backup emailed to BACKUP_TO (set in the Cloudflare dashboard); 23:17 UTC = 02:17 Riyadh
+  "triggers": { "crons": ["17 23 * * *"] },
+  // Keep variables added in the Cloudflare dashboard (BREVO_API_KEY) when deploying; secrets and keys never go in this file.
+  "keep_vars": true,
+  "vars": { "ADMIN_USERNAME": "admin", "MAIL_FROM": "training@hmreport.com", "MAIL_FROM_NAME": "HM Training Division", "APP_URL": "https://hm-staff-evaluation.magictales64.workers.dev", "LMS_UPLOAD": "1" },
+  // Test site (`--env test`): its own Worker and its own database (a copy of live data), no nightly email, and new features
+  // switched on for trying out before they go live. Nothing here touches the live app.
+  "env": {
+    "test": {
+      "name": "hm-staff-evaluation-test",
+      "d1_databases": [
+        { "binding": "DB", "database_name": "hm-staff-evaluation-test", "database_id": "fe6eaf88-b29a-4aa3-8c7a-8abd2756133e", "migrations_dir": "migrations" }
+      ],
+      "triggers": { "crons": [] },
+      "vars": { "ADMIN_USERNAME": "admin", "MAIL_FROM": "training@hmreport.com", "MAIL_FROM_NAME": "HM Training Division (TEST)", "APP_URL": "https://hm-staff-evaluation-test.magictales64.workers.dev", "LMS_UPLOAD": "1" }
+    }
+  }
 }

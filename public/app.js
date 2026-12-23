@@ -67,23 +67,17 @@ const confirmBox = (title, text, okLabel = "Confirm", danger = false) =>
     h("button", { class: `btn ${danger ? "danger" : "teal"}`, onclick: () => close(true) }, okLabel),
   ]);
 
-// The 880 KB Excel library is only fetched the first time someone exports.
-let xlsxReady;
-const loadXlsx = () => (window.XLSX ? Promise.resolve() : (xlsxReady ||= new Promise((resolve, reject) => {
-  const el = document.createElement("script"); el.src = "/vendor/xlsx.full.min.js";
-  el.onload = resolve; el.onerror = () => { xlsxReady = null; reject(new Error("Could not load the Excel exporter — check your connection")); };
-  document.head.append(el);
-})));
-async function download(wbRows, filename, sheetName = "Sheet1") {
-  try {
-    toast("Preparing Excel file…");
-    await loadXlsx();
-    const ws = XLSX.utils.aoa_to_sheet(wbRows);
-    ws["!cols"] = wbRows[0].map((_, i) => ({ wch: Math.min(60, Math.max(10, ...wbRows.map((r) => String(r[i] ?? "").length))) }));
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, sheetName);
-    XLSX.writeFile(wb, filename);
-  } catch (e) { toast(e.message); }
+// Long lists come from the server in pages of 500 (newest first); this fetches page after page until the list is complete,
+// so each request stays small and quick however much history builds up.
+async function apiPages(path, page = 500) {
+  const out = [];
+  for (let before = null, n = 0; n < 400; n++) {
+    const rows = await api(path + (before ? `${path.includes("?") ? "&" : "?"}before=${before}` : ""));
+    out.push(...rows);
+    if (rows.length < page) break;
+    before = rows[rows.length - 1].id;
+  }
+  return out;
 }
 
 // ---------- reusable sortable + filterable table ----------
@@ -148,7 +142,7 @@ const fmtDateTime = (s) => (s ? new Date(s.replace(" ", "T") + "Z").toLocaleStri
 const daysSince = (s) => (s ? Math.floor((Date.now() - new Date(s.replace(" ", "T") + "Z")) / 864e5) : null);
 
 // ---- liquid navbar (React island, loaded after first paint; plain links are the fallback) ----
-const NAV_KEYS = { "#/home": "dashboard", "#/m/onboarding": "onboarding", "#/m/npd": "npd", "#/admin": "evaluations", "#/verify": "evaluations", "#/sv": "visits", "#/m/coaching": "coaching", "#/m/development": "growth" };
+const NAV_KEYS = { "#/home": "dashboard", "#/m/onboarding": "onboarding", "#/lms": "certification", "#/m/npd": "npd", "#/admin": "evaluations", "#/verify": "evaluations", "#/sv": "visits", "#/m/coaching": "coaching", "#/m/development": "growth", "#/workshop": "workshop" };
 let navHost = null, navApi = null, navRole = null, navLinks = [];
 function syncNav(links, activeIdx) {
   navLinks = links;
@@ -163,27 +157,88 @@ function syncNav(links, activeIdx) {
   return navHost;
 }
 
-const VERIFY_SUB = new Set(["#/admin", "#/admin/trainers", "#/admin/visits", "#/admin/stores", "#/admin/questions", "#/verify", "#/visit/new"]);
-function shell(content, active) {
-  const admin = session.role === "admin";
-  if (active === "#/") active = "#/verify";
-  const ver = admin ? "#/admin" : "#/verify";
-  const links = [["#/home", "Dashboard"], ["#/m/onboarding", "Onboarding"], ["#/m/npd", "NPD"], [ver, "Verification"], ["#/sv", "Store visit"], ["#/m/coaching", "Coaching"], ["#/m/development", "People dev"]];
-  const inVerify = VERIFY_SUB.has(active);
-  const idx = Math.max(0, links.findIndex(([href]) => href === (inVerify ? ver : active)));
-  const sub = inVerify ? (admin
-    ? [["#/admin", "Dashboard"], ["#/admin/trainers", "Trainers"], ["#/admin/visits", "Visits"], ["#/admin/stores", "Stores"], ["#/admin/questions", "Questions"]]
-    : [["#/verify", "My visits"], ["#/visit/new", "New visit"]]) : null;
-  return h("div", {},
-    h("header", { class: "top no-print" }, h("div", { class: "top-in" },
-      h("a", { class: "brand", href: "#/home" }, logo(), h("div", {}, h("b", {}, "Training", h("br"), "Division"), h("i"))),
-      h("nav", { class: "nav" }, links.map(([href, label]) => h("a", { href, class: idx === links.findIndex((l) => l[0] === href) ? "on" : "" }, label))),
-      syncNav(links, idx),
-      h("div", { class: "who" }, h("b", {}, admin ? "Admin" : session.trainer.name), !admin && h("div", { class: "small muted" }, session.trainer.designation),
-        h("a", { href: "#", class: "muted", onclick: async (e) => { e.preventDefault(); await api("/logout", { method: "POST", body: {} }); session = { role: null }; navHost = null; navApi = null; document.body.classList.remove("nav-live"); cache.clear(); location.hash = ""; render(); } }, "Sign out")))),
-    h("main", {}, sub && h("nav", { class: "subnav no-print", "aria-label": "Verification sections" }, h("span", { class: "small muted" }, "Verification"), sub.map(([href, label]) => h("a", { href, class: active === href ? "on" : "" }, label))), content));
+const VERIFY_SUB = new Set(["#/admin", "#/admin/trainers", "#/admin/visits", "#/admin/stores", "#/admin/questions", "#/admin/designations", "#/verify", "#/visit/new"]);
+// Left sidebar navigation (layout only; every page below it is unchanged)
+const SIDE_ICONS = {
+  "#/home": '<rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/>',
+  "#/m/onboarding": '<circle cx="10" cy="8.5" r="3.4"/><path d="M3.8 19.5c.9-3.4 3.3-5 6.2-5s5.3 1.6 6.2 5"/><path d="M18 7.5v6M15 10.5h6"/>',
+  "#/lms": '<circle cx="12" cy="9" r="5"/><path d="m9.7 8.9 1.6 1.6 3-3.1"/><path d="M8.8 13.2 7.5 20.5l4.5-2.4 4.5 2.4-1.3-7.3"/>',
+  "#/learning": '<path d="M3 8.5 12 4l9 4.5-9 4.5-9-4.5Z"/><path d="M7 10.6v4.6c1.4 1.4 3 2 5 2s3.6-.6 5-2v-4.6"/><path d="M21 8.5v5"/>',
+  "#/m/npd": '<path d="M9.5 4h5"/><path d="M10.5 4v5.3L5.7 17.6A2 2 0 0 0 7.4 20.6h9.2a2 2 0 0 0 1.7-3L13.5 9.3V4"/><path d="M8.5 15h7"/>',
+  verify: '<rect x="5" y="4.5" width="14" height="16" rx="2.5"/><path d="M9 4.5h6V7H9z"/><path d="m8.8 13.2 2.2 2.2 4.2-4.4"/>',
+  "#/sv": '<path d="M12 21s6.5-5.6 6.5-11a6.5 6.5 0 0 0-13 0c0 5.4 6.5 11 6.5 11Z"/><circle cx="12" cy="10" r="2.4"/>',
+  "#/m/coaching": '<path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v6a2.5 2.5 0 0 1-2.5 2.5H11l-4 3.5V15h-.5A2.5 2.5 0 0 1 4 12.5"/><path d="M8.5 8.5h7M8.5 11.5h4.5"/>',
+  "#/m/development": '<path d="M4 19h4.5v-4.5H13V10h4.5V5.5H20"/><path d="M4 19h16"/>',
+  "#/workshop": '<rect x="3.5" y="5" width="17" height="11" rx="2"/><path d="M8 20h8M12 16v4"/><path d="m7.5 12.5 3-3 2.5 2.5 3.5-4"/>',
+};
+const sideIcon = (key) => { const s = h("span", { class: "side-ico", "aria-hidden": "true" }); s.innerHTML = `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${SIDE_ICONS[key] || ""}</svg>`; return s; };
+// The layout (sidebar + main) is built once per signed-in user and kept; changing pages only swaps the content area,
+// so the sidebar never redraws or flashes. The highlight moves the moment a link is clicked (before the data arrives).
+let LAYOUT = null;
+const verifyHref = () => (session.role === "admin" ? "#/admin" : "#/verify");
+const sideLinks = () => [["#/home", "Dashboard"], ["#/m/onboarding", "Onboarding"], ["#/lms", "Certification"], ...(session.features?.lmsUpload ? [["#/learning", "LMS"]] : []), ["#/m/npd", "NPD"], [verifyHref(), "Verification"], ["#/sv", "Store visit"], ["#/m/coaching", "Coaching"], ["#/m/development", "People dev"], ["#/workshop", "Workshop"]];
+// which sidebar item a page belongs to
+function navIndexFor(active) {
+  if (!active || active === "#/") active = "#/verify";
+  const base = active.split("?")[0];
+  const links = sideLinks();
+  if (VERIFY_SUB.has(base) || /^#\/(admin|visit|eval)\b/.test(base)) return links.findIndex(([href]) => href === verifyHref());
+  if (/^#\/sv\b/.test(base)) return links.findIndex(([href]) => href === "#/sv");
+  if (/^#\/lms\b/.test(base)) return links.findIndex(([href]) => href === "#/lms");
+  const i = links.findIndex(([href]) => href === base);
+  return i < 0 ? 0 : i;
 }
-
+function sideActivate(active) {
+  if (!LAYOUT) return;
+  const idx = navIndexFor(active);
+  LAYOUT.links.forEach((a, i) => { a.classList.toggle("on", i === idx); if (i === idx) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+  const a = LAYOUT.links[idx];
+  const pill = LAYOUT.pill;
+  const place = () => {
+    const first = !LAYOUT.placed;                       // first placement: jump there without sliding
+    if (first) pill.style.transition = "none";
+    pill.style.transform = `translateY(${a.offsetTop}px)`; pill.style.height = `${a.offsetHeight}px`;
+    if (first) { void pill.offsetHeight; pill.style.transition = ""; LAYOUT.placed = true; }
+  };
+  if (a.offsetHeight) place(); else requestAnimationFrame(place);
+}
+function buildLayout() {
+  const admin = session.role === "admin";
+  const close = () => document.body.classList.remove("side-open");
+  const signOut = async (e) => { e.preventDefault(); await api("/logout", { method: "POST", body: {} }); session = { role: null }; LAYOUT = null; close(); cache.clear(); location.hash = ""; render(); };
+  const pill = h("span", { class: "side-pill", "aria-hidden": "true" });
+  const links = sideLinks().map(([href, label]) => h("a", { href, onclick: () => { close(); sideActivate(href); } }, sideIcon(href === verifyHref() ? "verify" : href), h("span", {}, label)));
+  const main = h("main", {});
+  const el = h("div", { class: "layout" },
+    h("div", { class: "side-top no-print" },
+      h("button", { type: "button", class: "side-burger", "aria-label": "Open menu", onclick: () => document.body.classList.add("side-open") }, h("span"), h("span"), h("span")),
+      h("a", { class: "side-top-brand", href: "#/home" }, logo(), h("b", {}, "Training Division"))),
+    h("div", { class: "side-backdrop no-print", onclick: close }),
+    h("aside", { class: "side no-print", "aria-label": "Main menu" },
+      h("a", { class: "side-brand", href: "#/home", onclick: close }, logo(), h("div", {}, h("b", {}, "Training Division"), h("span", {}, admin ? "ADMIN" : String(session.trainer.designation || "").toUpperCase()))),
+      h("nav", { class: "side-nav" }, pill, links),
+      h("div", { class: "side-foot" },
+        h("div", { class: "side-who" }, admin ? "Admin" : session.trainer.name, !admin && h("span", {}, session.trainer.designation)),
+        h("button", { type: "button", class: "side-out", onclick: signOut }, "Sign out"))),
+    h("div", { class: "layout-main" }, main));
+  return { el, key: `${session.role}:${session.trainer?.id || ""}`, links, pill, main };
+}
+function shell(content, active) {
+  const key = `${session.role}:${session.trainer?.id || ""}`;
+  if (!LAYOUT || LAYOUT.key !== key) LAYOUT = buildLayout();
+  if (active === "#/") active = "#/verify";
+  const admin = session.role === "admin";
+  const sub = VERIFY_SUB.has(active) ? (admin
+    ? [["#/admin", "Dashboard"], ["#/admin/trainers", "Trainers"], ["#/admin/visits", "Visits"], ["#/admin/stores", "Stores"], ["#/admin/questions", "Questions"], ["#/admin/designations", "Designations"]]
+    : [["#/verify", "My visits"], ["#/visit/new", "New visit"]]) : null;
+  const subLabel = "Verification";
+  // the page itself: a fresh element each time, so only it fades in
+  const page = h("div", { class: "page" }, sub && h("nav", { class: "subnav no-print", "aria-label": `${subLabel} sections` }, h("span", { class: "small muted" }, subLabel), sub.map(([href, label]) => h("a", { href, class: active === href ? "on" : "" }, label))), content);
+  LAYOUT.main.classList.remove("busy");
+  LAYOUT.main.replaceChildren(page);
+  sideActivate(active);
+  return LAYOUT.el;
+}
 
 // ---------- clickable number tiles: click to see how a number is worked out ----------
 const periodText = () => ({ all: "all time", today: "today", 7: "the last 7 days", 30: "the last 30 days", month: "this month" })[range.preset] || `${range.from || "the start"} to ${range.to || "today"}`;
@@ -203,6 +258,16 @@ function tile(cls, v, l, info) {
     el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
   }
   return el;
+}
+
+// ---------- designations: one list set by the admin, picked from a dropdown everywhere else ----------
+const desigCache = {};
+const desigList = (kind) => (desigCache[kind] ||= fetch(`/api/designations?kind=${kind}`).then((r) => r.json()).then((rows) => rows.map((x) => x.name)).catch((e) => { delete desigCache[kind]; throw e; }));
+// a <select> of the list; a value saved before the list existed stays selectable on that record
+function desigSelect(names, current, { placeholder = "Select…", ...attrs } = {}) {
+  const cur = String(current ?? "").trim(), list = [...names];
+  if (cur && !list.some((n) => n.toLowerCase() === cur.toLowerCase())) list.unshift(cur);
+  return h("select", attrs, h("option", { value: "" }, list.length ? placeholder : "No options yet"), ...list.map((n) => h("option", { value: n, selected: n.toLowerCase() === cur.toLowerCase() }, n)));
 }
 
 function pageHead(title, sub, ...right) {
@@ -235,7 +300,8 @@ function loginView(initial = "in", prefill = "", notice = "") {
     const err = h("div", { class: "err hidden" });
     const name = h("input", { type: "text", autocomplete: "name", maxlength: 80, required: true });
     const eid = h("input", { type: "text", autocapitalize: "none", maxlength: 30, required: true, placeholder: "e.g. HM1234" });
-    const des = h("input", { type: "text", maxlength: 60, required: true, autocomplete: "off", placeholder: "Type your designation" });
+    const des = h("select", { required: true }, h("option", { value: "" }, "Loading…"));
+    desigList("trainer").then((names) => des.replaceWith(Object.assign(desigSelect(names, "", { required: true, placeholder: "Select your designation" }), { id: "su-des" }))).catch(() => { des.firstChild.textContent = "Could not load the list — refresh the page"; });
     const pw = h("input", { type: "password", autocomplete: "new-password", required: true, minlength: 8 });
     const pw2 = h("input", { type: "password", autocomplete: "new-password", required: true, minlength: 8 });
     const btn = h("button", { class: "btn teal", style: "width:100%;justify-content:center" }, "Sign up");
@@ -244,7 +310,7 @@ function loginView(initial = "in", prefill = "", notice = "") {
       if (pw.value !== pw2.value) { err.textContent = "The two passwords don't match"; err.classList.remove("hidden"); return; }
       btn.disabled = true;
       try {
-        await api("/signup", { method: "POST", body: { name: name.value, employee_id: eid.value.trim(), designation: des.value, password: pw.value } });
+        await api("/signup", { method: "POST", body: { name: name.value, employee_id: eid.value.trim(), designation: (document.getElementById("su-des") || des).value, password: pw.value } });
         card.replaceChildren(...cardBody("in", eid.value.trim(), "Account created. An admin needs to approve it before you can sign in."));
       } catch (ex) { err.textContent = ex.message; err.classList.remove("hidden"); btn.disabled = false; }
     } },
@@ -300,13 +366,14 @@ async function trainerHome() {
     searchIn: (v) => `${v.store_code} ${v.store_name} ${v.city || ""} ${v.area_manager || ""}`,
     filters: [{ key: "status", label: "statuses", show: (x) => (x === "open" ? "Open" : "Completed") }, { key: "city", label: "cities" }],
     sort: { key: "started_at", dir: -1 }, onRow: (v) => (location.hash = `#/visit/${v.id}`), empty: "No visits yet. Start your first one with “Start store visit”.",
-    toolbar: visits.length >= 60 ? [h("button", { class: "btn ghost sm", onclick: async (e) => { e.target.disabled = true; const all = await api("/visits?all=1"); g.setRows(all.map((v) => ({ ...v, store: `${v.store_code} · ${v.store_name}`, avg: v.sum_max ? pct(v.sum_score, v.sum_max) : null }))); e.target.remove(); } }, "Show older visits")] : [],
+    toolbar: visits.length >= 60 ? [h("button", { class: "btn ghost sm", onclick: async (e) => { e.target.disabled = true; const all = await apiPages("/visits?all=1"); g.setRows(all.map((v) => ({ ...v, store: `${v.store_code} · ${v.store_name}`, avg: v.sum_max ? pct(v.sum_score, v.sum_max) : null }))); e.target.remove(); } }, "Show older visits")] : [],
     cols: [{ key: "started_at", label: "Date", render: (v) => fmtDateTime(v.started_at) }, { key: "store", label: "Store", render: (v) => h("span", {}, h("b", {}, v.store_code), " ", v.store_name) },
       { key: "city", label: "City" }, { key: "evals", label: "Staff evaluated", num: true }, { key: "avg", label: "Average", num: true, render: (v) => avgCell(v.avg) }, { key: "status", label: "Status", render: statusChip }],
   });
   return shell(h("div", {},
     pageHead(`Hello, ${session.trainer.name.split(" ")[0]}`, "Visit a store, evaluate the team, and note what needs more training.", h("a", { class: "btn teal", href: "#/visit/new" }, "+ Start store visit")),
     h("div", { class: "grid g4", style: "margin-bottom:16px" }, myTiles()),
+    trainerTopicsCard(null, true),
     open.length > 0 && h("div", { class: "card" }, h("h2", {}, "Continue where you left off"),
       h("div", { class: "grid g3", style: "margin-top:12px" }, open.map((v) => h("a", { class: "pos-card", href: `#/visit/${v.id}`, style: "text-decoration:none;color:inherit" },
         h("b", {}, v.store_name), h("span", {}, `${v.store_code} · ${v.city || ""} · started ${fmtDateTime(v.started_at)}`))))),
@@ -341,7 +408,7 @@ async function newVisitView() {
 
 // ---------- visit page (trainer works here; admin can view) ----------
 async function visitView(id) {
-  const [{ visit: v, evaluations, staff }, positions] = await Promise.all([api(`/visits/${id}`), cachedGet("/positions")]);
+  const [{ visit: v, evaluations, staff, coaching = [] }, positions] = await Promise.all([api(`/visits/${id}`), cachedGet("/positions")]);
   const isTrainer = session.role === "trainer", open = v.status === "open", canWork = isTrainer && open;
   const submitted = evaluations.filter((e) => e.status === "submitted");
   const avg = pct(v.sum_score, v.sum_max);
@@ -379,15 +446,80 @@ async function visitView(id) {
   const fuDate = h("input", { type: "date", value: v.follow_up_date || "", disabled: !isTrainer, style: "width:auto" });
   const saveNotes = async () => { try { await api(`/visits/${v.id}`, { method: "PATCH", body: { notes: notes.value, follow_up: fu.checked, follow_up_date: fuDate.value } }); toast("Saved"); } catch (e) { toast(e.message); } };
 
+  // Finish visit: first asks whether any gap was found. "No" finishes straight away; "Yes" opens the Needs coaching form
+  // (each gap becomes a Coaching record of this trainer), then the visit is finished.
   const finish = async () => {
-    if (!(await confirmBox("Finish this visit?", submitted.length ? `${submitted.length} staff evaluation${submitted.length === 1 ? "" : "s"} will be saved with this visit.` : "No staff were evaluated in this visit. It will still count as a visit to this store.", "Finish visit"))) return;
+    if (v.drafts) return toast(`Finish or delete the ${v.drafts} unsubmitted evaluation${v.drafts === 1 ? "" : "s"} first`);
+    const summary = submitted.length ? `${submitted.length} staff evaluation${submitted.length === 1 ? "" : "s"} will be saved with this visit.` : "No staff were evaluated in this visit. It will still count as a visit to this store.";
+    const ans = await modal("Finish this visit?", h("div", { class: "stack" }, h("p", { style: "margin:0" }, summary),
+      h("p", { style: "margin:0;font-weight:800" }, "Did you find any gap that needs coaching?")), (close) => [
+      h("button", { class: "btn ghost", onclick: () => close(null) }, "Cancel"),
+      h("button", { class: "btn ghost", onclick: () => close("gap") }, "Yes, there is a gap"),
+      h("button", { class: "btn teal", onclick: () => close("none") }, "No gaps · finish visit"),
+    ]);
+    if (!ans) return;
+    if (ans === "gap" && !(await gapForm())) return;
     try { await api(`/visits/${v.id}/finish`, { method: "POST", body: { notes: notes.value, follow_up: fu.checked, follow_up_date: fuDate.value } }); cache.delete("/stores"); toast("Visit finished"); renderRoute(); }
-    catch (e) { toast(e.message); }
+    catch (e) { toast(e.message); renderRoute(); }
   };
   const removeVisit = async () => {
     if (!(await confirmBox("Delete this visit?", "The visit and all its evaluations will be removed permanently.", "Delete", true))) return;
     try { await api(`/visits/${v.id}`, { method: "DELETE" }); cache.delete("/stores"); location.hash = back; } catch (e) { toast(e.message); }
   };
+
+  // --- needs coaching: asked only when the visit is finished; each gap goes to the Coaching tab ---
+  // resolves true once at least one gap is saved and the trainer chose to finish, null if they backed out
+  const gapForm = () => {
+    const saved = [];
+    const sentNames = new Set(coaching.map((c) => String(c.name).trim().toLowerCase()));
+    const low = submitted.filter((e) => e.max_score && pct(e.score, e.max_score) < WARN && !sentNames.has(String(e.staff_name).trim().toLowerCase()));
+    const cErr = h("div", { class: "err hidden" });
+    const cName = h("input", { type: "text", maxlength: 120, placeholder: "Employee name", list: "coach-names", autocomplete: "off" });
+    const cId = h("input", { type: "text", maxlength: 40, placeholder: "Optional" });
+    const cTopic = h("input", { type: "text", maxlength: 120, placeholder: "e.g. Latte art, Upselling", list: "coach-topics", autocomplete: "off" });
+    const cDetails = h("textarea", { rows: 3, maxlength: 1000, placeholder: "What you explained or demonstrated, and what to keep practising" });
+    const cPct = h("input", { type: "number", min: 0, max: 100, step: "0.1", inputmode: "decimal", placeholder: "0–100" });
+    const fill = (e) => { cName.value = e.staff_name; cId.value = e.staff_code || ""; cTopic.value = e.gaps?.[0]?.title || ""; cDetails.value = `Scored ${pct(e.score, e.max_score)}% in ${e.position_name}${e.gaps?.length ? ` · weakest: ${e.gaps.map((g) => `${g.title} ${g.pct}%`).join(", ")}` : ""}. Coaching given: `; cTopic.focus(); };
+    cName.addEventListener("change", () => { const e = submitted.find((x) => x.staff_name.toLowerCase() === cName.value.trim().toLowerCase()); if (e && !cId.value) cId.value = e.staff_code || ""; });
+    const savedList = h("div", { class: "chips", style: "margin-top:0" });
+    const drawSaved = () => savedList.replaceChildren(...(saved.length ? [h("span", { class: "small muted" }, "Saved to Coaching:"), ...saved.map((n) => h("span", { class: "chip good" }, `✓ ${n}`))] : []));
+    const blank = () => cName.value.trim() === "" && cTopic.value.trim() === "" && cDetails.value.trim() === "" && cPct.value === "";
+    const save = async () => {
+      cErr.classList.add("hidden");
+      await api(`/visits/${v.id}/coaching`, { method: "POST", body: { name: cName.value, emp_id: cId.value, topic: cTopic.value, details: cDetails.value, pct: cPct.value } });
+      saved.push(cName.value.trim()); toast(`Saved to Coaching: ${cName.value.trim()}`);
+      [cName, cId, cTopic, cDetails, cPct].forEach((x) => (x.value = "")); drawSaved();
+    };
+    const body = h("div", { class: "stack" },
+      h("p", { class: "muted small", style: "margin:0" }, "Record each gap you coached on the spot: who, the topic, what you covered and their verification % after coaching. Each one goes to your Coaching tab; the admin sees it too."),
+      h("datalist", { id: "coach-names" }, evaluations.map((e) => h("option", { value: e.staff_name }))),
+      h("datalist", { id: "coach-topics" }, [...new Set(evaluations.flatMap((e) => (e.gaps || []).map((g) => g.title)))].map((t) => h("option", { value: t }))),
+      low.length > 0 && h("div", { class: "chips", style: "margin-top:0" }, h("span", { class: "small muted" }, `Scored below ${WARN}%:`),
+        low.map((e) => h("button", { type: "button", class: "chip bad", style: "border:0;cursor:pointer", title: "Fill the form for this person", onclick: () => fill(e) }, `+ ${e.staff_name} · ${pct(e.score, e.max_score)}%`))),
+      savedList,
+      h("div", { class: "grid g2" }, h("div", {}, h("label", {}, "Employee name *"), cName), h("div", {}, h("label", {}, "Staff ID"), cId)),
+      h("div", {}, h("label", {}, "Coaching topic *"), cTopic),
+      h("div", {}, h("label", {}, "Coaching given · details"), cDetails),
+      h("div", {}, h("label", {}, "Verification % after coaching *"), cPct),
+      cErr);
+    return modal("Needs coaching", body, (close) => {
+      const run = (btn, fn) => async () => { btn.disabled = true; try { await fn(); } catch (ex) { cErr.textContent = ex.message; cErr.classList.remove("hidden"); } btn.disabled = false; };
+      const another = h("button", { class: "btn ghost" }, "Save & add another");
+      const done = h("button", { class: "btn teal" }, "Save & finish visit");
+      another.onclick = run(another, save);
+      done.onclick = run(done, async () => {
+        if (blank() && saved.length) return close(true);          // nothing more typed: just finish
+        await save(); close(true);
+      });
+      return [h("button", { class: "btn ghost", onclick: () => { if (saved.length) renderRoute(); close(null); } }, "Back"), another, done];
+    });
+  };
+  // coaching already recorded for this visit (read-only list)
+  const coachCard = coaching.length ? h("div", { class: "card" }, h("h2", {}, "Needs coaching"),
+    h("p", { class: "muted small", style: "margin:4px 0 12px" }, "Gaps coached on the spot during this visit (also in the Coaching tab)."),
+    h("div", { class: "table-wrap" }, h("table", { class: "dtable" }, h("thead", {}, h("tr", {}, ["Employee", "Topic", "Coaching given", "Verification"].map((x) => h("th", {}, x)))),
+      h("tbody", {}, coaching.map((c) => h("tr", { class: "click", onclick: () => (location.hash = c.evaluation_id ? `#/coaching/${c.id}` : "#/m/coaching") }, h("td", {}, h("b", {}, c.name), c.emp_id && h("div", { class: "small muted" }, c.emp_id)), h("td", {}, c.topic || ""), h("td", {}, c.details || ""),
+        h("td", {}, c.pct == null ? (c.evaluation_id ? h("span", { class: "chip warn" }, "In progress") : h("span", { class: "chip bad" }, "No score")) : avgCell(c.pct)))))))) : null;
 
   const rows = h("div", { class: "table-wrap" }, evaluations.length ? h("table", {}, h("thead", {}, h("tr", {}, ["Staff", "Position", "Result", ""].map((x) => h("th", {}, x)))),
     h("tbody", {}, evaluations.map((e) => h("tr", { class: "click", onclick: () => (location.hash = `#/eval/${e.id}`) },
@@ -410,7 +542,8 @@ async function visitView(id) {
       h("div", { class: "stack", style: "margin-top:10px" }, notes,
         h("label", { class: "row", style: "font-weight:700" }, fu, "Follow-up needed", fuDate),
         isTrainer && h("div", { class: "row" }, h("button", { class: "btn ghost sm", onclick: saveNotes }, "Save notes")))),
-    canWork && h("div", { class: "row", style: "justify-content:flex-end;margin-top:8px" }, h("button", { class: "btn teal", onclick: finish }, "Finish visit")),
+    coachCard,
+    canWork && h("div", { class: "row", style: "justify-content:flex-end;margin-top:8px;gap:8px" }, h("a", { class: "btn ghost", href: `#/lms?visit=${v.id}` }, "Run a certification here"), h("button", { class: "btn teal", onclick: finish }, "Finish visit")),
     isTrainer && !open && h("div", { class: "row", style: "justify-content:flex-end;margin-top:8px" }, h("a", { class: "btn teal", href: "#/visit/new" }, "Start another visit"))),
     isTrainer ? "#/" : "#/admin/visits");
 }
@@ -634,13 +767,8 @@ function evalResult(ev) {
   const gaps = [], untrained = [];
   for (const s of secs) for (const q of s.items) if (q.kind === "question") { if (q.performed === 0) gaps.push([s.title, q.text]); if (q.trained === 0) untrained.push([s.title, q.text]); }
   const list = (arr) => arr.length ? h("ul", { class: "gap-list" }, arr.slice(0, 40).map(([s, t]) => h("li", {}, h("b", {}, s + ": "), t.length > 140 ? t.slice(0, 140) + "…" : t)), arr.length > 40 && h("li", { class: "muted" }, `…and ${arr.length - 40} more`)) : h("p", { class: "muted" }, "None 🎉");
-  const exportXlsx = () => {
-    const rows = [["Store", `${ev.store_code} · ${ev.store_name}`], ["Trainer", `${ev.trainer_name || ""} (${ev.trainer_employee_id || ""})`], ["Staff", ev.staff_name], ["Position", ev.position_name], ["Date", ev.submitted_at], [],
-      ["Section", "Task", "Received training", "Performed"]];
-    for (const s of ev.sections) { if (s.skipped) { rows.push([s.title, "(not applicable)", "", ""]); continue; } for (const q of s.items) if (q.kind === "question") rows.push([s.title, q.text, q.trained ? "Yes" : "No", q.performed ? "Yes" : "No"]); }
-    rows.push([], ["Overall score", `${score}/${max}`, `${p}%`], ["Areas for improvement", ev.improvement_notes || ""]);
-    download(rows, `evaluation-${ev.staff_name.replace(/\W+/g, "_")}-${ev.id}.xlsx`, "Evaluation");
-  };
+  const exportXlsx = () => reportEval(ev);
+
   const isAdmin = session.role === "admin";
   const visitHref = `#/visit/${ev.visit_id}`;
   return shell(h("div", {},
@@ -716,27 +844,29 @@ const lastVisitCell = (s) => (s ? h("span", {}, fmtDate(s), h("span", { class: "
 const notesList = (rows, empty) => (rows.length ? rows.map((n) => h("div", { class: "note-row" }, h("div", { class: "small muted" }, `${n.staff_name} · ${n.position} · ${n.store_code} ${n.store_name} · ${n.trainer_name || ""} · ${fmtDate(n.submitted_at)}`),
   h("a", { href: `#/eval/${n.id}`, style: "text-decoration:none;color:inherit;white-space:pre-wrap" }, trunc(n.improvement_notes, 260)))) : h("p", { class: "muted" }, empty));
 
+function backupCard() {
+  const msg = h("span", { class: "small muted", "aria-live": "polite" });
+  const btn = h("button", { class: "btn ghost sm", onclick: async () => {
+    btn.disabled = true; btn.textContent = "Sending…"; msg.textContent = "";
+    try { const r = await api("/admin/backup", { method: "POST" }); msg.textContent = `✓ Backup of ${r.rows.toLocaleString("en")} rows emailed to ${r.to}. It arrives in a minute or two.`; }
+    catch (e) { msg.textContent = e.message; } finally { btn.disabled = false; btn.textContent = "Email a backup now"; }
+  } }, "Email a backup now");
+  return h("div", { class: "card" }, h("h2", {}, "Data backup"),
+    h("p", { class: "muted small" }, "A full copy of the app’s data is emailed every night at 2:17 (Saudi time). Keep those emails: any one of them can restore everything as it was that night."),
+    h("div", { class: "row", style: "gap:12px;align-items:center;flex-wrap:wrap" }, btn, msg));
+}
+
 async function adminHome() {
   const d = await api("/admin/summary" + rq()), t = d.totals;
   const barRows = (rows) => rows.map((r) => h("div", { class: "secrow" },
     h("b", {}, r.name), r.avg_pct == null ? h("span", { class: "muted small" }, "No evaluations yet") : h("div", { class: `bar ${pctClass(r.avg_pct)}` }, h("i", { style: `width:${r.avg_pct}%` })),
     h("span", { class: `pct ${pctClass(r.avg_pct)}` }, fmtPct(r.avg_pct))));
-  const cov = pct(t.stores_visited, t.stores);
   const stores = d.byStore.map((s) => ({ ...s, avg: s.sum_max ? pct(s.sum_score, s.sum_max) : null }));
 
   const adminTiles = () => {
     const per = periodText();
-    const repeat = t.visits - t.stores_visited;
-    const trainerRows = d.byTrainer.filter((x) => x.visits > 0).sort((a, b) => b.visits - a.visits).map((x) => [x.name, x.visits, x.stores_visited]);
-    const visited = stores.filter((s) => s.visits > 0).sort((a, b) => b.visits - a.visits), not = stores.filter((s) => !s.visits);
     const posRows = d.byPosition.filter((p) => p.evaluations > 0).map((p) => [p.name, p.evaluations, fmtPct(p.avg_pct)]);
     return [
-      tile("tealk", t.visits, `Visits made · across ${t.stores_visited} store${t.stores_visited === 1 ? "" : "s"}`, { title: "Visits made", headline: `${t.visits} visit${t.visits === 1 ? "" : "s"} to ${t.stores_visited} different store${t.stores_visited === 1 ? "" : "s"}`,
-        text: [`This counts every visit a trainer started in ${per}. A store visited twice — by the same trainer or by two different trainers — counts as two visits, so visits can be higher than stores.`, repeat > 0 ? `${t.visits} visits − ${t.stores_visited} different stores = ${repeat} repeat visit${repeat === 1 ? "" : "s"}.` : "Every visit was to a different store.", `${t.trainers} trainer${t.trainers === 1 ? " is" : "s are"} approved.`],
-        sections: [{ title: "Visits per trainer", head: ["Trainer", "Visits", "Different stores"], rows: trainerRows }, { title: "Stores visited more than once", head: ["Store", "Visits"], rows: visited.filter((s) => s.visits > 1).map((s) => [`${s.username} · ${s.name}`, s.visits]), empty: "No store was visited more than once." }] }),
-      tile("", `${t.stores_visited}/${t.stores}`, `Different stores visited · ${fmtPct(cov)} coverage`, { title: "Stores visited", headline: `${t.stores_visited} of ${t.stores} stores (${fmtPct(cov)})`,
-        text: [`${t.stores} is every active store in the Stores list. A store counts as visited when at least one trainer started a visit there in ${per} — however many visits it had, it is counted once.`, `${not.length} store${not.length === 1 ? " has" : "s have"} not been visited in this period. Use the period selector at the top to look at a different range.`],
-        sections: [{ title: `Not visited in ${per} (${not.length})`, head: ["Store", "Area manager", "City"], rows: not.map((s) => [`${s.username} · ${s.name}`, s.area_manager || "", s.city || ""]), empty: "Every store was visited." }, { title: `Visited (${visited.length})`, head: ["Store", "Visits", "Last visit"], rows: visited.map((s) => [`${s.username} · ${s.name}`, s.visits, fmtDate(s.last_visit)]) }] }),
       tile("tank", t.evaluations, `Staff evaluations · ${t.drafts} unsubmitted`, { title: "Staff evaluations", headline: `${t.evaluations} submitted evaluation${t.evaluations === 1 ? "" : "s"}`,
         text: [`Each submitted staff evaluation in ${per} counts once. ${t.drafts} draft${t.drafts === 1 ? " is" : "s are"} still being filled in and ${t.drafts === 1 ? "is" : "are"} not counted. Evaluating the same person on two visits counts twice.`],
         sections: [{ title: "By position", head: ["Position", "Evaluations", "Average"], rows: posRows }, { title: "By trainer", head: ["Trainer", "Evaluations", "Staff evaluated"], rows: d.byTrainer.filter((x) => x.evaluations > 0).sort((a, b) => b.evaluations - a.evaluations).map((x) => [x.name, x.evaluations, x.staff_evaluated]) }] }),
@@ -790,7 +920,11 @@ async function adminHome() {
   return shell(h("div", {},
     pageHead("Dashboard", "Trainer visits to stores, staff evaluated, and where more training is needed.", rangeBar()),
     t.pending > 0 && h("a", { class: "notice", href: "#/admin/trainers" }, `${t.pending} trainer${t.pending === 1 ? " is" : "s are"} waiting for your approval → Review`),
-    h("div", { class: "grid g4" }, adminTiles()),
+    h("div", { class: "grid g2", style: "grid-template-columns:repeat(2,1fr)" }, adminTiles()),
+    staffByPosition(d.byPosition),
+    trainerByPosition(d),
+    coverageSection(),
+    verifyTopicsSection(),
     h("div", { class: "card" }, h("h2", {}, "Trainers"), h("p", { class: "muted small" }, "Click a trainer to see every visit, store, staff member and note."), trainerGrid.el),
     h("div", { class: "grid g2", style: "margin-top:16px" },
       h("div", { class: "card", style: "margin:0" }, h("h2", {}, "Areas that need more training"), h("p", { class: "muted small" }, "Lowest “performed” rate in the latest evaluations of this period."),
@@ -798,7 +932,108 @@ async function adminHome() {
       h("div", { class: "card", style: "margin:0" }, h("h2", {}, "By position"), barRows(d.byPosition))),
     h("div", { class: "card" }, h("h2", {}, "Trainers’ notes on areas for improvement"), notesList(d.notes, "No notes in this period.")),
     h("div", { class: "card" }, h("h2", {}, "View by"), tabs, holder),
-    h("div", { class: "card" }, h("h2", {}, "Stores — visit coverage"), h("p", { class: "muted small" }, "Sorted by oldest visit first. Filter “Never visited” or “Over 90 days” to see which stores need a trainer."), storeGrid.el)), "#/admin");
+    h("div", { class: "card" }, h("h2", {}, "Stores — visit coverage"), h("p", { class: "muted small" }, "Sorted by oldest visit first. Filter “Never visited” or “Over 90 days” to see which stores need a trainer."), storeGrid.el),
+    backupCard()), "#/admin");
+}
+
+// "Staff verified by position": how many people of each role were evaluated, and how well trained they are
+function staffByPosition(list) {
+  const per = periodText();
+  const total = list.reduce((n, p) => n + p.staff, 0);
+  const card = (p) => {
+    if (!p.evaluations) return h("div", { class: "poscard empty" }, h("div", { class: "poscard-head" }, h("h3", {}, p.name)),
+      h("div", { class: "poscard-num" }, "0"), h("div", { class: "small muted" }, `No one verified in ${per}`));
+    const info = { title: p.name, headline: `${p.staff} staff verified · ${p.evaluations} evaluation${p.evaluations === 1 ? "" : "s"}`,
+      text: [`${p.staff} different ${p.staff === 1 ? "person was" : "people were"} evaluated as ${p.name} in ${per}, at ${p.stores} store${p.stores === 1 ? "" : "s"}. Someone evaluated twice counts once here and twice in evaluations.`,
+        `Average score ${fmtPct(p.avg_pct)}: share of tasks performed correctly. Training received ${fmtPct(p.trained_pct)}: share of tasks the staff had been trained on.`,
+        `Fully trained: ${p.full_trained} of ${p.evaluations} evaluations had training on every task. Strong (${GOOD}%+): ${p.strong}. Needs coaching (below ${WARN}%): ${p.low}.`] };
+    const el = h("div", { class: "poscard click", role: "button", tabindex: 0, title: "Click to see how these numbers are worked out" },
+      h("div", { class: "poscard-head" }, h("h3", {}, p.name)),
+      h("div", { class: "poscard-num" }, p.staff), h("div", { class: "small muted" }, "staff verified"),
+      h("div", { class: "small muted" }, `${p.evaluations} evaluation${p.evaluations === 1 ? "" : "s"} · ${p.stores} store${p.stores === 1 ? "" : "s"}`),
+      h("div", { class: "poscard-metric" }, h("div", { class: "poscard-mlabel" }, h("span", {}, "Average score"), h("b", { class: `pct ${pctClass(p.avg_pct)}` }, fmtPct(p.avg_pct))), h("div", { class: `bar ${pctClass(p.avg_pct)}` }, h("i", { style: `width:${p.avg_pct || 0}%` }))),
+      h("div", { class: "poscard-metric" }, h("div", { class: "poscard-mlabel" }, h("span", {}, "Training received"), h("b", {}, fmtPct(p.trained_pct))), h("div", { class: "bar trained" }, h("i", { style: `width:${p.trained_pct || 0}%` }))),
+      h("div", { class: "poscard-chips" },
+        h("span", { class: "chip" }, `Fully trained ${p.full_trained}/${p.evaluations}`),
+        h("span", { class: "chip good" }, `Strong ${p.strong}`),
+        h("span", { class: `chip ${p.low ? "bad" : ""}` }, `Needs coaching ${p.low}`)));
+    const go = () => positionStaff(p, info);
+    el.addEventListener("click", go); el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
+    return el;
+  };
+  const shown = [...list].sort((a, b) => b.staff - a.staff || b.evaluations - a.evaluations);
+  return h("div", { class: "card" },
+    h("div", { class: "row spread" }, h("h2", {}, "Staff verified by position"), h("span", { class: "chip" }, `${total} staff in total`)),
+    h("p", { class: "muted small" }, `How many people of each role were evaluated in ${per}, and how well trained they are. Click a position for details.`),
+    h("div", { class: "poscards" }, shown.map(card)));
+}
+
+// "Verification by trainer & position": one row per trainer, one column per position, each cell the average score and how many evaluations
+function trainerByPosition(d) {
+  const per = periodText();
+  const positions = d.byPosition.filter((p) => p.evaluations > 0);
+  const cell = new Map((d.byTrainerPosition || []).map((x) => [`${x.trainer_id}|${x.position_id}`, x]));
+  const rows = d.byTrainer.filter((x) => x.evaluations > 0).map((x) => {
+    const r = { id: x.id, name: x.name, sub: `${x.employee_id} · ${x.designation}`, evaluations: x.evaluations, avg: x.sum_max ? pct(x.sum_score, x.sum_max) : null };
+    for (const p of positions) { const c = cell.get(`${x.id}|${p.id}`); r[`p${p.id}`] = c ? c.avg_pct : null; r[`n${p.id}`] = c ? c.evaluations : 0; r[`s${p.id}`] = c ? c.staff : 0; }
+    return r;
+  });
+  const val = (a, n, staff) => (n ? h("span", { title: `${n} evaluation${n === 1 ? "" : "s"}${staff === "" ? "" : ` · ${staff} staff`}` }, avgCell(a), h("div", { class: "small muted" }, `${n} eval${n === 1 ? "" : "s"}`)) : h("span", { class: "muted" }, "—"));
+  const g = grid({
+    rows, sort: { key: "name", dir: 1 }, searchIn: (x) => `${x.name} ${x.sub}`, maxHeight: "560px", empty: `No verifications in ${per}.`,
+    onRow: (x) => (location.hash = `#/admin/trainer/${x.id}`),
+    cols: [{ key: "name", label: "Trainer", render: (x) => h("span", {}, h("b", {}, x.name), h("div", { class: "small muted" }, x.sub)) },
+      { key: "avg", label: "All positions", num: true, render: (x) => val(x.avg, x.evaluations, "") },
+      ...positions.map((p) => ({ key: `p${p.id}`, label: p.name, num: true, render: (x) => val(x[`p${p.id}`], x[`n${p.id}`], x[`s${p.id}`]) }))],
+  });
+  return h("div", { class: "card" },
+    h("div", { class: "row spread" }, h("h2", {}, "Verification by trainer & position"), h("span", { class: "chip" }, `${rows.length} trainer${rows.length === 1 ? "" : "s"} · ${positions.length} position${positions.length === 1 ? "" : "s"}`)),
+    h("p", { class: "muted small" }, `Average score each trainer gave for each position in ${per}, with the number of evaluations under it. Click a column to sort; click a trainer for their visits.`),
+    g.el);
+}
+
+// clicking a position: the people verified for it, one row per person (their latest evaluation), each opening the full evaluation
+async function positionStaff(p, info) {
+  const holder = h("div", { class: "poslist-body" }, h("p", { class: "muted" }, "Loading staff…"));
+  const body = h("div", { class: "stack poslist" },
+    h("div", { class: "ex-head" }, info.headline),
+    h("details", { class: "poslist-how" }, h("summary", {}, "How these numbers are worked out"), info.text.map((t) => h("p", { class: "small", style: "margin:6px 0 0" }, t))),
+    holder);
+  let closeFn = () => {};
+  const done = modal(`${p.name} · staff verified`, body, (close) => { closeFn = close; return [h("button", { class: "btn teal", onclick: () => close(true) }, "Close")]; });
+  try {
+    const evs = await apiPages("/evals" + rq("position=" + p.id));
+    const people = new Map();
+    for (const e of evs) {                                   // newest first, so the first one seen is the latest evaluation
+      const key = `${e.store_id}|${String(e.staff_name || "").trim().toLowerCase()}`;
+      const cur = people.get(key);
+      if (cur) { cur.times++; continue; }
+      const sc = pct(e.score, e.max_score), tr = pct(e.trained_count, e.max_score);
+      people.set(key, { ...e, times: 1, sc, tr, store: `${e.store_code} · ${e.store_name}`,
+        tag: sc != null && sc < WARN ? "Needs coaching" : e.trained_count >= e.max_score ? "Fully trained" : "Partly trained" });
+    }
+    const rows = [...people.values()];
+    const tagChip = (t) => h("span", { class: `chip ${t === "Needs coaching" ? "bad" : t === "Fully trained" ? "good" : "warn"}` }, t);
+    const g = grid({
+      rows, sort: { key: "submitted_at", dir: -1 }, maxHeight: "52vh",
+      searchIn: (r) => `${r.staff_name} ${r.staff_code || ""} ${r.store} ${r.trainer_name || ""}`,
+      filters: [{ key: "tag", label: "statuses" }, { key: "store", label: "stores" }, { key: "trainer_name", label: "trainers" }],
+      onRow: (r) => { closeFn(true); location.hash = `#/eval/${r.id}`; },
+      empty: "No staff match.",
+      cols: [
+        { key: "staff_name", label: "Staff", render: (r) => h("span", {}, h("b", {}, r.staff_name), r.staff_code && h("div", { class: "small muted" }, r.staff_code)) },
+        { key: "store", label: "Store" },
+        { key: "submitted_at", label: "Last evaluated", render: (r) => h("span", { style: "white-space:nowrap" }, fmtDate(r.submitted_at)) },
+        { key: "trainer_name", label: "Trainer" },
+        { key: "sc", label: "Score", num: true, render: (r) => avgCell(r.sc) },
+        { key: "tr", label: "Training", num: true, render: (r) => h("span", {}, fmtPct(r.tr)) },
+        { key: "times", label: "Times", num: true },
+        { key: "tag", label: "", render: (r) => tagChip(r.tag) },
+      ],
+    });
+    holder.replaceChildren(h("p", { class: "small muted", style: "margin:0 0 8px" }, `${rows.length} ${rows.length === 1 ? "person" : "people"} · click a row to open their latest evaluation`), g.el);
+  } catch (e) { holder.replaceChildren(h("p", { class: "err" }, e.message)); }
+  return done;
 }
 
 // ---------- admin: trainers ----------
@@ -819,7 +1054,7 @@ async function adminTrainers() {
     } catch (e) { toast(e.message); }
   };
   const edit = guarded(async (t) => {
-    const name = h("input", { type: "text", value: t.name, maxlength: 80 }), des = h("input", { type: "text", value: t.designation, maxlength: 60 }), eid = h("input", { type: "text", value: t.employee_id, maxlength: 30 });
+    const name = h("input", { type: "text", value: t.name, maxlength: 80 }), des = desigSelect(await desigList("trainer"), t.designation), eid = h("input", { type: "text", value: t.employee_id, maxlength: 30 });
     const ok = await modal(`Edit ${t.name}`, h("div", { class: "stack" }, h("div", {}, h("label", {}, "Name"), name), h("div", {}, h("label", {}, "Employee ID"), eid), h("div", {}, h("label", {}, "Designation"), des)),
       (close) => [h("button", { class: "btn ghost", onclick: () => close(false) }, "Cancel"), h("button", { class: "btn teal", onclick: () => close(true) }, "Save")]);
     if (!ok) throw new Error("Cancelled");
@@ -860,7 +1095,7 @@ async function adminTrainer(id) {
   const g = grid({
     rows: visits, searchIn: (v) => `${v.store_code} ${v.store_name} ${v.city || ""} ${v.notes || ""}`, filters: [{ key: "city", label: "cities" }, { key: "status", label: "statuses", show: (x) => (x === "open" ? "Open" : "Completed") }],
     sort: { key: "started_at", dir: -1 }, onRow: (v) => (location.hash = `#/visit/${v.id}`), empty: "No visits in this period.",
-    toolbar: [h("button", { class: "btn teal sm", onclick: () => download([["Date", "Store ID", "Store", "Area manager", "ROM", "Region", "City", "Staff evaluated", "Avg score %", "Status", "Follow-up", "Notes"], ...g.rows().map((v) => [v.started_at, v.store_code, v.store_name, v.area_manager, v.rom, v.region, v.city, v.staff, v.avg, v.status, v.follow_up ? "Yes" : "", v.notes || ""])], `visits-${t.employee_id}.xlsx`, "Visits") }, "Export to Excel")],
+    toolbar: [h("button", { class: "btn teal sm", onclick: () => reportVisits(g.rows(), { title: `Store Visits · ${t.name}`, scope: `${t.name} (${t.employee_id})`, total: visits.length, file: `Visits_${t.name}`, showTrainer: false }) }, "Export to Excel")],
     cols: [{ key: "started_at", label: "Date", render: (v) => fmtDateTime(v.started_at) }, { key: "store", label: "Store", render: (v) => h("span", {}, h("b", {}, v.store_code), " ", v.store_name) }, ...MAP_COLS.slice(0, 1), { key: "city", label: "City" },
       { key: "staff", label: "Staff evaluated", num: true }, { key: "avg", label: "Avg score", num: true, render: (v) => avgCell(v.avg) }, { key: "status", label: "Status", render: statusChip },
       { key: "follow_up", label: "Follow-up", render: (v) => (v.follow_up ? h("span", { class: "chip warn" }, v.follow_up_date ? fmtDate(v.follow_up_date) : "Yes") : "") }, { key: "notes", label: "Notes", render: (v) => h("span", { class: "small" }, trunc(v.notes, 80)) }],
@@ -876,6 +1111,7 @@ async function adminTrainer(id) {
       h("div", { class: "card", style: "margin:0" }, h("h2", {}, "Weakest areas found"), h("p", { class: "muted small" }, "Lowest “performed” rate in this trainer’s evaluations."),
         d.weakest.length ? d.weakest.map((w) => h("div", { class: "secrow" }, h("div", {}, h("b", {}, w.section), h("div", { class: "small muted" }, w.position)), h("div", { class: `bar ${pctClass(w.pct)}` }, h("i", { style: `width:${w.pct}%` })), h("span", { class: `pct ${pctClass(w.pct)}` }, fmtPct(w.pct)))) : h("p", { class: "muted" }, "Not enough evaluations yet.")),
       h("div", { class: "card", style: "margin:0" }, h("h2", {}, "Notes on areas for improvement"), notesList(d.notes, "No notes in this period."))),
+    trainerTopicsCard(id, false),
     h("div", { class: "card" }, h("h2", {}, "Visits"), g.el)), "#/admin/trainers");
 }
 
@@ -887,7 +1123,7 @@ async function adminVisits(query) {
   const fromStore = query.get("store");
   const prep = (v) => ({ ...v, store: `${v.store_code} · ${v.store_name}`, avg: v.sum_max ? pct(v.sum_score, v.sum_max) : null });
   let vMore = visitList.length >= PAGE;
-  const loadAllVisits = async () => { const all = await api("/visits" + rq("all=1")); vMore = false; visits.splice(0, visits.length, ...all.map(prep)); vg.setRows(visits); vBtn.remove(); draw(); };
+  const loadAllVisits = async () => { const all = await apiPages("/visits" + rq("all=1")); vMore = false; visits.splice(0, visits.length, ...all.map(prep)); vg.setRows(visits); vBtn.remove(); draw(); };
   const vBtn = h("button", { class: "btn ghost sm", onclick: async (e) => { e.target.disabled = true; try { await loadAllVisits(); } catch (ex) { toast(ex.message); e.target.disabled = false; } } }, `Showing newest ${PAGE} — load all`);
   const visits = visitList.map(prep);
   const removeVisit = async (v) => {
@@ -899,8 +1135,7 @@ async function adminVisits(query) {
     filters: [{ key: "trainer_name", label: "trainers" }, { key: "status", label: "statuses", show: (x) => (x === "open" ? "Open" : "Completed") }, ...MAP_FILTERS, { key: "store", label: "stores" }],
     initial: fromStore ? { store: visits.find((v) => v.store_code === fromStore)?.store } : {},
     sort: { key: "started_at", dir: -1 }, onRow: (v) => (location.hash = `#/visit/${v.id}`), empty: "No visits in this period.",
-    toolbar: [...(vMore ? [vBtn] : []), h("button", { class: "btn teal sm", onclick: async () => { if (vMore) await loadAllVisits(); download([["Date", "Trainer", "Employee ID", "Designation", "Store ID", "Store", "Area manager", "ROM", "Region", "City", "Staff evaluated", "Evaluations", "Avg score %", "Status", "Follow-up", "Follow-up date", "Notes"],
-      ...vg.rows().map((v) => [v.started_at, v.trainer_name, v.trainer_employee_id, v.trainer_designation, v.store_code, v.store_name, v.area_manager, v.rom, v.region, v.city, v.staff, v.evals, v.avg, v.status, v.follow_up ? "Yes" : "", v.follow_up_date || "", v.notes || ""])], `hm-visits-${ymd(new Date())}.xlsx`, "Visits"); } }, "Export to Excel")],
+    toolbar: [...(vMore ? [vBtn] : []), h("button", { class: "btn teal sm", onclick: async () => { if (vMore) await loadAllVisits(); reportVisits(vg.rows(), { scope: "All trainers", total: visits.length }); } }, "Export to Excel")],
     cols: [{ key: "started_at", label: "Date", render: (v) => fmtDateTime(v.started_at) }, { key: "trainer_name", label: "Trainer", render: (v) => h("span", {}, h("b", {}, v.trainer_name), h("div", { class: "small muted" }, v.trainer_employee_id)) },
       { key: "store", label: "Store", render: (v) => h("span", {}, h("b", {}, v.store_code), " ", v.store_name) }, ...MAP_COLS,
       { key: "staff", label: "Staff evaluated", num: true }, { key: "avg", label: "Avg score", num: true, render: (v) => avgCell(v.avg) }, { key: "status", label: "Status", render: statusChip },
@@ -914,7 +1149,7 @@ async function adminVisits(query) {
   const buildEvals = async () => {
     const list = await api("/evals" + rq());
     let eMore = list.length >= PAGE;
-    const loadAllEvals = async () => { const all = await api("/evals" + rq("all=1")); eMore = false; evals.splice(0, evals.length, ...all.map(prepE)); eg.setRows(evals); evalCount = evals.length; eBtn.remove(); draw(); };
+    const loadAllEvals = async () => { const all = await apiPages("/evals" + rq("all=1")); eMore = false; evals.splice(0, evals.length, ...all.map(prepE)); eg.setRows(evals); evalCount = evals.length; eBtn.remove(); draw(); };
     const eBtn = h("button", { class: "btn ghost sm", onclick: async (e) => { e.target.disabled = true; try { await loadAllEvals(); } catch (ex) { toast(ex.message); e.target.disabled = false; } } }, `Showing newest ${PAGE} — load all`);
     const prepE = (e) => ({ ...e, store: `${e.store_code} · ${e.store_name}`, pctv: e.status === "submitted" ? pct(e.score, e.max_score) : null, trainedPct: e.status === "submitted" ? pct(e.trained_count, e.max_score) : null, when: e.submitted_at || e.created_at });
     const evals = list.map(prepE);
@@ -925,9 +1160,8 @@ async function adminVisits(query) {
     const exportEvals = async () => {
       try {
         const keep = new Set(eg.rows().map((e) => e.id));
-        const full = (await api("/evals" + rq("full=1"))).filter((e) => e.status === "submitted" && keep.has(e.id));   // full notes, only what the filters show
-        await download([["Date", "Trainer", "Employee ID", "Store ID", "Store", "Area manager", "ROM", "Region", "City", "Staff", "Staff ID", "Position", "Score", "Max", "Score %", "Training %", "Areas for improvement"],
-          ...full.map((e) => [e.submitted_at, e.trainer_name, e.trainer_employee_id, e.store_code, e.store_name, e.area_manager, e.rom, e.region, e.city, e.staff_name, e.staff_code || "", e.position_name, e.score, e.max_score, pct(e.score, e.max_score), pct(e.trained_count, e.max_score), e.improvement_notes || ""])], `hm-evaluations-${ymd(new Date())}.xlsx`, "Evaluations");
+        const full = (await apiPages("/evals" + rq("full=1"))).filter((e) => e.status === "submitted" && keep.has(e.id));   // full notes, only what the filters show
+        await reportEvals(full, { total: evals.filter((e) => e.status === "submitted").length });
       } catch (ex) { toast(ex.message); }
     };
     const eg = grid({
@@ -1075,22 +1309,31 @@ async function adminStores() {
 }
 
 // ---------- router ----------
+let routeSeq = 0;
 async function renderRoute() {
+  const seq = ++routeSeq;
+  sideActivate(location.hash || "#/home");                                    // highlight moves at once
+  const busy = setTimeout(() => LAYOUT?.main.classList.add("busy"), 120);     // dim the old page only if loading takes a moment
   const slow = setTimeout(() => document.body.classList.add("loading"), 150);   // thin progress bar only if it takes a moment
-  try { await renderRouteInner(); } finally { clearTimeout(slow); document.body.classList.remove("loading"); }
+  try { await renderRouteInner(seq); } finally { if (seq === routeSeq) { clearTimeout(busy); clearTimeout(slow); document.body.classList.remove("loading"); LAYOUT?.main.classList.remove("busy"); } }
 }
-async function renderRouteInner() {
+async function renderRouteInner(seq = routeSeq) {
   const [path, qs] = (location.hash.slice(1) || "/").split("?");
   const query = new URLSearchParams(qs || "");
   let m, view;
   try {
     if (path === "/home" || path === "/") view = await homeView();
     else if ((m = path.match(/^\/m\/(onboarding|npd|coaching|development)$/))) view = await moduleView(m[1]);
+    else if (path === "/workshop") view = await workshopView();
     else if ((m = path.match(/^\/coaching\/(\d+)$/))) view = await coachingView(m[1]);
     else if (path === "/sv") view = await svList();
     else if (path === "/sv/new") view = await svForm(null);
     else if ((m = path.match(/^\/sv\/(\d+)\/edit$/))) view = await svForm(m[1]);
     else if ((m = path.match(/^\/sv\/(\d+)$/))) view = await svView(m[1]);
+    else if (path === "/lms") view = await lmsView(query);
+    else if (path === "/learning" && session.features?.lmsUpload) view = await learningView();
+    else if ((m = path.match(/^\/lms\/s\/(\d+)$/))) view = await lmsSessionView(m[1]);
+    else if ((m = path.match(/^\/admin\/lms\/q\/(\d+)$/)) && session.role === "admin") view = await lmsQuizEditor(m[1]);
     else if (session.role === "admin") {
       if (path === "/admin") view = await adminHome();
       else if (path === "/admin/trainers") view = await adminTrainers();
@@ -1098,6 +1341,7 @@ async function renderRouteInner() {
       else if (path === "/admin/visits") view = await adminVisits(query);
       else if ((m = path.match(/^\/admin\/questions(?:\/(\d+))?$/))) view = await adminQuestions(m[1]);
       else if (path === "/admin/stores") view = await adminStores();
+      else if (path === "/admin/designations") view = await adminDesignations();
       else if ((m = path.match(/^\/visit\/(\d+)$/))) view = await visitView(m[1]);
       else if ((m = path.match(/^\/eval\/(\d+)$/))) view = await evalRoute(m[1]);
       else view = await homeView();
@@ -1112,10 +1356,60 @@ async function renderRouteInner() {
     if (!session.role) return;
     view = shell(h("div", { class: "card" }, h("h2", {}, "Something went wrong"), h("p", { class: "err" }, e.message), h("a", { class: "btn ghost", href: "#/home" }, "Home")), session.role === "admin" ? "#/admin" : "#/");
   }
-  $app.replaceChildren(view);
+  if (seq !== routeSeq) return;                                                  // a newer click won: drop this result
+  if ($app.firstChild !== view) $app.replaceChildren(view);                     // the layout stays mounted between pages
   window.scrollTo(0, 0);
 }
 
-function render() { session.role ? renderRoute() : $app.replaceChildren(loginView()); }
+function render() { if (session.role) renderRoute(); else { LAYOUT = null; $app.replaceChildren(loginView()); } }
 window.addEventListener("hashchange", () => session.role && renderRoute());
-api("/me").then((s) => { session = s; render(); }).catch(() => render());
+// ask who is signed in straight away, but draw only once every page script (lms.js, workshop.js, …) has loaded,
+// otherwise refreshing on one of those pages can run before it is defined
+// (app.js is itself a deferred script, so while it runs the page is already "interactive" but the later scripts have not run yet:
+//  wait for DOMContentLoaded, which fires only after every deferred script has run; "load" is a fallback)
+const domReady = new Promise((ok) => { if (document.readyState === "complete") return ok(); document.addEventListener("DOMContentLoaded", ok, { once: true }); addEventListener("load", ok, { once: true }); });
+api("/me").then((s) => { session = s; }).catch(() => {}).then(() => domReady).then(render);
+
+// ---------- admin: designations (the only place they can be added, renamed or removed) ----------
+async function adminDesignations() {
+  const d = await api("/admin/designations");
+  const LISTS = { staff: ["Staff positions", "Used in Onboarding (Position) and in the staff rows of Store visit reports."], trainer: ["Trainer designations", "Used when a trainer signs up, and when you edit a trainer."] };
+  const reload = async () => { delete desigCache.staff; delete desigCache.trainer; const y = scrollY; await renderRoute(); scrollTo(0, y); };
+  const act = (fn) => async () => { try { await fn(); await reload(); } catch (e) { if (e.message !== "Cancelled") toast(e.message); } };
+  const card = (kind) => {
+    const [title, note] = LISTS[kind], rows = d[kind];
+    const input = h("input", { type: "text", maxlength: 60, placeholder: kind === "staff" ? "New position, e.g. Supervisor" : "New designation", onkeydown: (e) => e.key === "Enter" && add() });
+    const add = act(async () => { if (!input.value.trim()) throw new Error("Type the name first"); await api("/admin/designations", { method: "POST", body: { kind, name: input.value } }); toast(`“${input.value.trim()}” added`); });
+    const unlisted = d.unlisted[kind];
+    const active = rows.filter((x) => x.active);
+    return h("div", { class: "card", style: "margin:0" },
+      h("h2", {}, title), h("p", { class: "muted small", style: "margin-top:-4px" }, note),
+      h("div", { class: "row", style: "flex-wrap:nowrap;margin-bottom:10px" }, input, h("button", { class: "btn teal", onclick: add }, "+ Add")),
+      h("div", { class: "table-wrap" }, h("table", { class: "dtable" },
+        h("thead", {}, h("tr", {}, ["Name", "Used", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, rows.map((x) => h("tr", { class: x.active ? "" : "off" },
+          h("td", {}, h("b", {}, x.name), !x.active && h("span", { class: "chip bad", style: "margin-left:8px" }, "Removed")),
+          h("td", {}, x.uses),
+          h("td", {}, h("div", { class: "row", style: "flex-wrap:nowrap;justify-content:flex-end" },
+            h("button", { class: "btn ghost sm", onclick: act(async () => { const v = await askName(`Rename “${x.name}”`, x.name); if (!v || v === x.name) throw new Error("Cancelled"); await api(`/admin/designations/${x.id}`, { method: "PATCH", body: { name: v } }); toast(`Renamed. ${x.uses} record${x.uses === 1 ? "" : "s"} updated.`); }) }, "Rename"),
+            h("button", { class: "btn ghost sm", title: x.active ? "Hide from the dropdown; past records keep it" : "Show in the dropdown again", onclick: act(() => api(`/admin/designations/${x.id}`, { method: "PATCH", body: { active: !x.active } })) }, x.active ? "Remove" : "Restore"),
+            !x.uses && h("button", { class: "icon del", title: "Delete (not used anywhere)", "aria-label": `Delete ${x.name}`, onclick: act(async () => { if (!(await confirmBox("Delete?", `“${x.name}” is not used anywhere and will be deleted.`, "Delete", true))) throw new Error("Cancelled"); await api(`/admin/designations/${x.id}`, { method: "DELETE" }); }) }, "🗑")))))))),
+      unlisted.length > 0 && h("div", { style: "margin-top:14px" },
+        h("h3", { style: "margin:0 0 4px" }, `Not on the list (${unlisted.length})`),
+        h("p", { class: "muted small", style: "margin:0 0 8px" }, "Typed before the dropdown existed. Merge each into a name on the list, so tracking counts them together. Leave anything you are not sure about."),
+        h("div", { class: "table-wrap" }, h("table", { class: "dtable" }, h("thead", {}, h("tr", {}, ["Typed as", "Used", "Merge into", ""].map((x) => h("th", {}, x)))),
+          h("tbody", {}, unlisted.map((u) => {
+            const sel = h("select", {}, h("option", { value: "" }, "Choose…"), active.map((x) => h("option", { value: x.id }, x.name)));
+            return h("tr", {}, h("td", {}, h("b", {}, u.name)), h("td", {}, u.uses), h("td", {}, sel),
+              h("td", {}, h("button", { class: "btn ghost sm", onclick: act(async () => {
+                if (!sel.value) throw new Error("Choose a name from the list first");
+                const to = sel.selectedOptions[0].textContent;
+                if (!(await confirmBox("Merge?", `Every “${u.name}” (${u.uses}) becomes “${to}”.`, "Merge"))) throw new Error("Cancelled");
+                const r = await api("/admin/designations/merge", { method: "POST", body: { kind, from: u.name, to: +sel.value } }); toast(`Merged into “${to}”`); }) }, "Merge")));
+          }))))),
+    );
+  };
+  return shell(h("div", {},
+    pageHead("Designations", "Only you can add, rename or remove these. Everyone else picks from a dropdown, so each designation is always spelled the same way. Renaming updates every record that uses it; removing hides it from the dropdown but past records keep it."),
+    h("div", { class: "grid g2", style: "align-items:start" }, card("staff"), card("trainer"))), "#/admin/designations");
+}
