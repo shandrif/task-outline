@@ -62,11 +62,13 @@ async function moduleView(key) {
   const multi = cfg.kinds.length > 1;
 
   const reload = async () => { rows = await api("/records" + rq("module=" + key)); draw(); };
+  const inProgress = (r) => !!r.evaluation_id && r.pct == null;      // coaching started from an evaluation, not finished yet
+  const openRow = (r) => (r.evaluation_id ? (location.hash = `#/coaching/${r.id}`) : open(r));
   const open = (rec) => recordForm(key, cfg, rec, rec ? rec.kind : kind || null, reload);
   const del = async (r) => { if (await confirmBox("Delete this record?", `${r.name || "Record"} will be removed.`, "Delete", true)) { try { await api(`/records/${r.id}`, { method: "DELETE" }); toast("Deleted"); await reload(); } catch (e) { toast(e.message); } } };
 
   function columns() {
-    const fcol = (f) => ({ key: f.key, label: f.label, num: f.type === "pct", render: f.type === "pct" ? (r) => avgCell(r[f.key]) : f.type === "date" ? (r) => fmtDay(r[f.key]) : f.type === "textarea" ? (r) => trunc(r[f.key], 90) : undefined });
+    const fcol = (f) => ({ key: f.key, label: f.label, num: f.type === "pct", render: f.type === "pct" ? (r) => (inProgress(r) ? h("span", { class: "chip warn" }, "In progress") : avgCell(r[f.key])) : f.type === "date" ? (r) => fmtDay(r[f.key]) : f.type === "textarea" ? (r) => trunc(r[f.key], 90) : undefined });
     let fields;
     if (kind || !multi) fields = (cfg.kinds.find((k) => k.key === kind) || cfg.kinds[0]).fields;
     else fields = cfg.kinds[0].fields.filter((f) => cfg.kinds.every((k) => k.fields.some((x) => x.key === f.key)) && f.type !== "textarea");
@@ -77,7 +79,7 @@ async function moduleView(key) {
     if (admin) cols.push({ key: "created_by_name", label: "Entered by" });
     cols.push({ key: "created_at", label: "Entered", render: (r) => fmtDate(r.created_at) });
     cols.push({ key: "actions", label: "", nosort: true, render: (r) => (admin || r.created_by === session.trainer.id) ? h("div", { class: "row", style: "flex-wrap:nowrap;justify-content:flex-end" },
-      h("button", { class: "btn ghost sm", onclick: (e) => { e.stopPropagation(); open(r); } }, "Edit"),
+      h("button", { class: "btn ghost sm", onclick: (e) => { e.stopPropagation(); inProgress(r) ? openRow(r) : open(r); } }, inProgress(r) ? "Continue" : "Edit"),
       h("button", { class: "icon del", title: "Delete", "aria-label": "Delete record", onclick: (e) => { e.stopPropagation(); del(r); } }, "🗑")) : "" });
     return cols;
   }
@@ -109,7 +111,7 @@ async function moduleView(key) {
 
     const cols = columns();
     const g = grid({
-      rows: shown, cols, sort: { key: "created_at", dir: -1 }, empty: "No records yet. Use “+ Add record”.", onRow: (r) => ((admin || r.created_by === session.trainer.id) ? open(r) : null),
+      rows: shown, cols, sort: { key: "created_at", dir: -1 }, empty: "No records yet. Use “+ Add record”.", onRow: (r) => ((admin || r.created_by === session.trainer.id) ? openRow(r) : null),
       searchIn: (r) => Object.values(r).filter((v) => typeof v === "string").join(" "),
       filters: [...["position", "nationality", "location", "topic", "product_name", "am", "rom", "region", "city"].filter((k) => cols.some((c) => c.key === k)).map((k) => ({ key: k, label: ({ position: "positions", nationality: "nationalities", location: "locations", topic: "topics", product_name: "products", am: "area managers", rom: "ROMs", region: "regions", city: "cities" })[k] })), ...(admin ? [{ key: "created_by_name", label: "trainers" }] : [])],
       toolbar: [h("button", { class: "btn ghost sm", onclick: () => {
@@ -117,11 +119,11 @@ async function moduleView(key) {
         download([c.map((x) => x.label), ...list.map((r) => c.map((x) => (x.key === "kind" ? kindLabel[r.kind] : x.key === "created_at" ? (r.created_at || "").slice(0, 10) : r[x.key] ?? "")))], `${cfg.title.replace(/\W+/g, "_")}.xlsx`, cfg.title.slice(0, 30));
       } }, "Export to Excel")],
     });
-    holder.replaceChildren(
+    holder.replaceChildren(...[
       multi && h("div", { class: "tabs", style: "margin-bottom:12px" }, [["", "All"], ...cfg.kinds.map((k) => [k.key, k.label])].map(([k, l]) => h("button", { type: "button", class: "tab" + (k === kind ? " on" : ""), onclick: () => { kind = k; draw(); } }, l, h("span", { class: "muted small" }, ` ${k ? rows.filter((r) => r.kind === k).length : rows.length}`)))),
       h("div", { class: "grid g4" }, tiles),
       shown.length > 0 && breakdown(shown.map((r) => ({ ...r, kind: kindLabel[r.kind] || r.kind })), [...BREAKDOWNS[key].filter(([k]) => k === "kind" ? multi && !kind : shown.some((r) => r[k])), ...(admin ? [["created_by_name", "Entered by"]] : [])]),
-      h("div", { class: "card" }, h("h2", {}, "Records"), g.el));
+      h("div", { class: "card" }, h("h2", {}, "Records"), g.el)].filter(Boolean));
   }
   draw();
   return shell(h("div", {},
@@ -189,6 +191,51 @@ async function recordForm(modKey, cfg, rec, presetKind, onSaved) {
     } }, rec ? "Save" : "Add record");
     return [h("button", { class: "btn ghost", onclick: () => close(false) }, "Cancel"), save];
   });
+}
+
+// ================= coaching session (started from a staff evaluation) =================
+async function coachingView(id) {
+  const r = await api(`/coaching/${id}`);
+  const open = r.pct == null, done = new Set(r.done), gaps = new Set(r.gaps);
+  const before = pct(r.score, r.max);
+  const state = h("span", { class: "savestate", "aria-live": "polite" }, open ? "All changes saved" : "");
+  const after = h("div", { class: "v" }), count = h("div", { class: "v" });
+  const notes = h("textarea", { rows: 4, maxlength: 2000, disabled: !open, value: r.notes || "", placeholder: "What was coached, and what to follow up on (optional)", oninput: () => changed() });
+  let timer, chain = Promise.resolve();
+  const send = (finish) => (chain = chain.catch(() => {}).then(() => api(`/coaching/${id}`, { method: "PATCH", body: { done: [...done], notes: notes.value, finish } })));   // one save at a time, in order
+  const save = () => send(false).then(() => { state.textContent = "All changes saved"; }, () => { state.textContent = "Not saved — check connection"; });
+  const changed = () => { state.textContent = "Saving…"; clearTimeout(timer); timer = setTimeout(save, 800); };
+  const paint = () => {
+    after.textContent = fmtPct(open ? pct(r.score + r.gaps.filter((x) => done.has(x)).length, r.max) : r.pct);
+    count.textContent = `${done.size}/${r.items.length}`;
+  };
+  paint();
+
+  const groups = new Map();
+  for (const i of r.items) groups.set(i.section, [...(groups.get(i.section) || []), i]);
+  const row = (i) => h("label", { class: "coach-row" },
+    h("input", { type: "checkbox", checked: done.has(i.id), disabled: !open, onchange: (e) => { e.target.checked ? done.add(i.id) : done.delete(i.id); paint(); changed(); } }),
+    h("span", { dir: "auto" }, i.text), h("span", { class: `chip ${gaps.has(i.id) ? "bad" : "warn"}` }, gaps.has(i.id) ? "Not performed" : "Not trained"));
+
+  const finish = async (e) => {
+    const btn = e.currentTarget, left = r.items.length - done.size;
+    if (!(await confirmBox("Finish coaching?", `${left ? `${left} task${left === 1 ? " is" : "s are"} not ticked and will stay as a gap. ` : ""}The verification % after coaching will be ${after.textContent}.`, "Finish coaching"))) return;
+    btn.disabled = true; clearTimeout(timer);
+    try { await send(true); toast("Coaching completed"); renderRoute(); } catch (ex) { toast(ex.message); btn.disabled = false; }
+  };
+  return shell(h("div", {},
+    pageHead(`Coaching ${r.name}`, `${r.topic} · ${r.branch}${r.emp_id ? " · ID " + r.emp_id : ""} · ${r.created_by_name} · started ${fmtDate(r.created_at)}`,
+      h("a", { class: "btn ghost sm", href: "#/m/coaching" }, "← Coaching"), h("a", { class: "btn ghost sm", href: `#/eval/${r.evaluation_id}` }, "Evaluation"),
+      h("span", { class: `chip ${open ? "warn" : "good"}` }, open ? "In progress" : "Completed")),
+    h("div", { class: "grid g3" },
+      h("div", { class: "kpi" }, h("div", { class: "v" }, fmtPct(before)), h("div", { class: "l" }, "Evaluation score")),
+      h("div", { class: "kpi tealk" }, after, h("div", { class: "l" }, "Verification % after coaching")),
+      h("div", { class: "kpi tank" }, count, h("div", { class: "l" }, "Tasks coached"))),
+    h("div", { class: "card" }, h("h2", {}, "Tasks to coach"),
+      r.items.length ? [h("p", { class: "muted small", style: "margin:4px 0 0" }, "Coach each task, then tick it once the person can do it correctly."), [...groups].map(([title, items]) => [h("h3", { style: "margin:16px 0 4px" }, title), items.map(row)])]
+        : h("p", { class: "muted", style: "margin:0" }, "The evaluation found no gaps. Use the notes to record what you coached.")),
+    h("div", { class: "card" }, h("h2", {}, "Coaching notes"), notes),
+    open && h("div", { class: "row", style: "justify-content:flex-end;margin-top:12px" }, state, h("button", { class: "btn teal", onclick: finish }, "Finish coaching"))), "#/m/coaching");
 }
 
 // ================= master dashboard =================

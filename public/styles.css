@@ -406,3 +406,9 @@ body.nav-live .top .nav { display: none; }
 .chip.drink a { color: inherit; text-decoration: none; }
 .chip.drink button { border: 0; background: rgba(29,27,23,.14); border-radius: 50%; width: 20px; height: 20px; line-height: 20px; cursor: pointer; font-size: 11px; padding: 0; }
 button.chip { cursor: pointer; border: 0; }
+
+/* coaching session checklist */
+.coach-row { display: flex; align-items: flex-start; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); cursor: pointer; font-weight: 400; }
+.coach-row input { flex: none; width: 20px; height: 20px; margin: 1px 0 0; }
+.coach-row span[dir] { flex: 1; }
+.coach-row .chip { flex: none; }

@@ -204,7 +204,7 @@ const isOwner = (session, ev) => session.role === "admin" || (session.role === "
 
 // Evaluation detail, with sections/answers. Submitted evaluations keep showing questions that were answered, even if later removed.
 async function evaluationDetail(env, session, id) {
-  const [evRes, secRes, itemRes] = await env.DB.batch([
+  const [evRes, secRes, itemRes, coachRes] = await env.DB.batch([
     env.DB.prepare(
       `SELECT e.*, p.name position_name, st.name store_name, st.username store_code, st.area_manager, st.rom, st.region, st.city,
               t.name trainer_name, t.employee_id trainer_employee_id, t.designation trainer_designation, v.started_at visit_started_at, v.status visit_status
@@ -215,6 +215,7 @@ async function evaluationDetail(env, session, id) {
     env.DB.prepare(
       "SELECT i.id,i.section_id,i.kind,i.text,i.active FROM items i JOIN sections s ON s.id=i.section_id WHERE s.position_id=(SELECT position_id FROM evaluations WHERE id=?) ORDER BY i.sort,i.id"
     ).bind(id),
+    env.DB.prepare("SELECT id,pct FROM records WHERE module='coaching' AND created_by=(SELECT trainer_id FROM evaluations WHERE id=?1) AND json_extract(data,'$.evaluation_id')=?1 LIMIT 1").bind(id),
   ]);
   const ev = evRes.results[0];
   if (!ev || !isOwner(session, ev)) throw new HttpError(404, "Evaluation not found");
@@ -242,7 +243,7 @@ async function evaluationDetail(env, session, id) {
     });
   }
   const { answers_json, skips_json, ...rest } = ev;
-  return { ...rest, sections };
+  return { ...rest, sections, coaching: coachRes.results[0] || null };
 }
 
 async function submitEvaluation(env, session, id, body) {
@@ -427,8 +428,8 @@ async function handle(request, env, ctx) {
   const from = ts(url.searchParams.get("from")), to = ts(url.searchParams.get("to"));
 
   // --- onboarding / NPD / coaching / people development / store visit reports ---
-  if (/^\/api\/(modules|records|home|sv|npd-products)(\/|$)/.test(path)) {
-    const r = await moduleRoutes({ path, method, url, env, session, isAdmin, from, to, body, bad, HttpError, json, str });
+  if (/^\/api\/(modules|records|coaching|home|sv|npd-products)(\/|$)/.test(path)) {
+    const r = await moduleRoutes({ path, method, url, env, session, isAdmin, from, to, body, bad, HttpError, json, str, evaluation: (id) => evaluationDetail(env, session, id) });
     if (r) return r;
   }
 
