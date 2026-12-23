@@ -232,7 +232,8 @@ export async function moduleRoutes(c) {
     const ids = [...d.gaps, ...d.untrained];
     if (method === "GET") {
       const items = (await env.DB.prepare("SELECT i.id, i.text, s.title section FROM items i JOIN sections s ON s.id=i.section_id WHERE i.id IN (SELECT value FROM json_each(?)) ORDER BY s.sort,s.id,i.sort,i.id").bind(JSON.stringify(ids)).all()).results;
-      return json({ ...unpack(row), items });
+      const visit = await env.DB.prepare("SELECT status FROM visits WHERE id=?").bind(d.visit_id || 0).first();
+      return json({ ...unpack(row), items, visit_status: visit ? visit.status : null });
     }
     if (method === "PATCH") {
       const b = await body();
