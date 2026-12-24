@@ -1,0 +1,117 @@
+/* ===== Optional visual themes (preview). Active only when <html data-fx="1..4"> is set by fx.js.
+   Visual only: layout, text, data and behaviour are untouched; every effect layer ignores the pointer. ===== */
+
+.fx-layer { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+.fx-cursor { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 2147483000; }
+.fx-ring, .fx-dot { position: fixed; left: 0; top: 0; pointer-events: none; z-index: 2147483001; border-radius: 50%; will-change: transform; }
+
+/* card spotlight (follows the mouse inside a card) */
+html[data-fx] .card, html[data-fx] .kpi, html[data-fx] .pos-card { position: relative; isolation: isolate; }
+html[data-fx] .card::before, html[data-fx] .pos-card::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; z-index: -1;
+  opacity: 0; transition: opacity 260ms ease; background: radial-gradient(420px circle at var(--mx, 50%) var(--my, 50%), var(--fx-spot), transparent 60%); }
+html[data-fx] .card:hover::before, html[data-fx] .pos-card:hover::before { opacity: 1; }
+
+/* gentle entrance for each page (blur reveal) */
+@keyframes fx-reveal { from { opacity: 0; filter: blur(6px); transform: translateY(8px); } to { opacity: 1; filter: none; transform: none; } }
+html[data-fx] .fx-in { animation: fx-reveal 520ms cubic-bezier(.2,.7,.2,1) both; animation-delay: var(--fx-d, 0ms); }
+
+/* theme picker shown only in preview */
+.fx-pick { position: fixed; right: 14px; bottom: 14px; z-index: 2147483002; display: flex; gap: 4px; padding: 5px; border-radius: 999px;
+  background: rgba(29,27,23,.88); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); box-shadow: 0 10px 30px -10px rgba(0,0,0,.5); font: 700 12.5px/1 var(--font); }
+.fx-pick button { border: 0; background: transparent; color: #F5EDE3; padding: 8px 11px; border-radius: 999px; cursor: pointer; }
+.fx-pick button.on { background: #84C6B2; color: #1D1B17; }
+
+/* ---------- 1 · Aurora: brand colours, drifting aurora light, smooth ring cursor ---------- */
+html[data-fx="1"] { --fx-spot: rgba(132,198,178,.30); }
+html[data-fx="1"] .bg { background: linear-gradient(180deg, #F9F3EA 0%, #F5EDE3 60%, #F0E4D4 100%); }
+html[data-fx="1"] .bg::after { content: ""; position: absolute; inset: -20%; filter: blur(60px); opacity: .85;
+  background:
+    radial-gradient(38% 30% at 20% 20%, rgba(132,198,178,.75), transparent 70%),
+    radial-gradient(34% 28% at 80% 15%, rgba(212,179,139,.75), transparent 70%),
+    radial-gradient(40% 32% at 60% 85%, rgba(132,198,178,.55), transparent 70%),
+    radial-gradient(30% 26% at 10% 80%, rgba(212,179,139,.50), transparent 70%);
+  animation: fx-aurora 26s ease-in-out infinite alternate; }
+@keyframes fx-aurora { 0% { transform: translate3d(0,0,0) rotate(0deg) scale(1); } 50% { transform: translate3d(4%,-3%,0) rotate(8deg) scale(1.08); } 100% { transform: translate3d(-4%,3%,0) rotate(-6deg) scale(1.02); } }
+html[data-fx="1"] .card, html[data-fx="1"] .kpi:not(.tealk):not(.tank) { background: rgba(251,247,241,.78); -webkit-backdrop-filter: blur(14px) saturate(1.2); backdrop-filter: blur(14px) saturate(1.2);
+  border-color: rgba(228,214,194,.9); box-shadow: 0 1px 0 rgba(255,255,255,.9) inset, 0 18px 40px -26px rgba(29,27,23,.35); }
+html[data-fx="1"] .kpi { transition: transform 220ms cubic-bezier(.2,.7,.2,1), box-shadow 220ms ease; }
+html[data-fx="1"] .kpi:hover { transform: translateY(-3px); box-shadow: 0 22px 40px -24px rgba(29,27,23,.45); }
+html[data-fx="1"] .fx-ring { width: 34px; height: 34px; margin: -17px 0 0 -17px; border: 1.5px solid rgba(43,138,116,.75); transition: width 200ms, height 200ms, margin 200ms, background-color 200ms, border-color 200ms; }
+html[data-fx="1"] .fx-ring.hot { width: 52px; height: 52px; margin: -26px 0 0 -26px; background: rgba(132,198,178,.18); border-color: rgba(43,138,116,.4); }
+html[data-fx="1"] .fx-dot { width: 6px; height: 6px; margin: -3px 0 0 -3px; background: #2B8A74; }
+
+/* ---------- 2 · Midnight: dark premium, particles that react to the cursor, glow borders ---------- */
+html[data-fx="2"] { color-scheme: dark; --bg: #13120F; --ink: #F3EBDF; --card: #1D1B17; --line: #34302A; --muted: #A79E90; --fx-spot: rgba(132,198,178,.16); }
+html[data-fx="2"] body { background: #13120F; }
+html[data-fx="2"] .bg { background: radial-gradient(900px 600px at 10% -10%, rgba(132,198,178,.18), transparent 60%), radial-gradient(800px 600px at 105% 10%, rgba(212,179,139,.14), transparent 60%), #13120F; }
+html[data-fx="2"] .bg::before { opacity: .0; }
+html[data-fx="2"] .bg-mark { filter: invert(1); opacity: .05; }
+html[data-fx="2"] .card, html[data-fx="2"] .sec, html[data-fx="2"] .qe-sec, html[data-fx="2"] .kpi, html[data-fx="2"] .pos-card, html[data-fx="2"] .modal {
+  background: rgba(29,27,23,.82); border-color: #34302A; box-shadow: 0 1px 0 rgba(255,255,255,.04) inset, 0 20px 44px -28px rgba(0,0,0,.9); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
+html[data-fx="2"] .kpi.tealk { background: linear-gradient(135deg, #2c6b5c, #3c8a76); border-color: #3c8a76; }
+html[data-fx="2"] .kpi.tank { background: linear-gradient(135deg, #7a6243, #94775188); border-color: #8a6e4b; }
+html[data-fx="2"] .kpi.tealk .l, html[data-fx="2"] .kpi.tank .l { color: #F3EBDF; }
+html[data-fx="2"] .side { background: #0C0B09; box-shadow: 1px 0 0 #2a2722; }
+html[data-fx="2"] .side-top { background: #0C0B09; }
+html[data-fx="2"] .page-head h1 { background: linear-gradient(90deg, #F3EBDF 30%, #84C6B2); -webkit-background-clip: text; background-clip: text; color: transparent; }
+html[data-fx="2"] .btn:not(.teal):not(.ghost):not(.danger) { background: #F3EBDF; color: #13120F; }
+html[data-fx="2"] .btn.ghost { box-shadow: inset 0 0 0 1.5px #5d564b; }
+html[data-fx="2"] input[type=text], html[data-fx="2"] input[type=password], html[data-fx="2"] input[type=search], html[data-fx="2"] input[type=email], html[data-fx="2"] input[type=url],
+html[data-fx="2"] input[type=number], html[data-fx="2"] input[type=date], html[data-fx="2"] select, html[data-fx="2"] textarea { background: #15130F; border-color: #3a352e; color: #F3EBDF; }
+html[data-fx="2"] .dtable th, html[data-fx="2"] .dtable td { border-color: #2e2a24; }
+html[data-fx="2"] .chip { filter: saturate(1.1) brightness(1.05); }
+html[data-fx="2"] .notice { background: rgba(212,179,139,.16); color: #F3EBDF; }
+html[data-fx="2"] .lx-drop { background: rgba(255,255,255,.03); }
+html[data-fx="2"] .card::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; pointer-events: none; padding: 1px; opacity: 0; transition: opacity 260ms;
+  background: radial-gradient(260px circle at var(--mx, 50%) var(--my, 50%), rgba(132,198,178,.9), rgba(212,179,139,.5) 40%, transparent 70%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+html[data-fx="2"] .card:hover::after { opacity: 1; }
+@keyframes fx-shimmer { from { background-position: 150% 0; } to { background-position: -50% 0; } }
+html[data-fx="2"] .btn.teal { background: linear-gradient(110deg, #84C6B2 40%, #c9efe3 50%, #84C6B2 60%) 0 0 / 250% 100%; animation: fx-shimmer 3.2s linear infinite; }
+
+/* ---------- 3 · Grid: clean light, flickering grid that lights up under the cursor, border beam on tiles ---------- */
+html[data-fx="3"] { --fx-spot: rgba(212,179,139,.28); }
+html[data-fx="3"] .bg { background: linear-gradient(180deg, #FAF6F0, #F4ECE1); }
+html[data-fx="3"] .bg::before { display: none; }
+html[data-fx="3"] .card, html[data-fx="3"] .kpi:not(.tealk):not(.tank) { background: rgba(255,253,249,.9); box-shadow: 0 1px 2px rgba(29,27,23,.05), 0 14px 34px -24px rgba(29,27,23,.35); }
+@property --fx-a { syntax: "<angle>"; initial-value: 0deg; inherits: false; }
+@keyframes fx-spin { to { --fx-a: 360deg; } }
+html[data-fx="3"] .kpi::before { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1.5px; pointer-events: none; z-index: 2;
+  background: conic-gradient(from var(--fx-a), transparent 0 70%, #2B8A74 82%, #D4B38B 92%, transparent 100%);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  animation: fx-spin 5s linear infinite; }
+html[data-fx="3"] .kpi:nth-child(2)::before { animation-delay: -1.25s; } html[data-fx="3"] .kpi:nth-child(3)::before { animation-delay: -2.5s; } html[data-fx="3"] .kpi:nth-child(4)::before { animation-delay: -3.75s; }
+html[data-fx="3"] .side { background: linear-gradient(180deg, #1D1B17, #26231d); }
+
+/* ---------- 4 · Silk: warm flowing silk background, glass cards, ribbon cursor, click ripple, sparkles ---------- */
+html[data-fx="4"] { --fx-spot: rgba(255,255,255,.55); }
+html[data-fx="4"] .bg { background: #EFE3D2; }
+html[data-fx="4"] .bg::before { display: none; }
+html[data-fx="4"] .card, html[data-fx="4"] .kpi:not(.tealk):not(.tank), html[data-fx="4"] .pos-card { background: rgba(255,251,245,.55); -webkit-backdrop-filter: blur(22px) saturate(1.4); backdrop-filter: blur(22px) saturate(1.4);
+  border: 1px solid rgba(255,255,255,.7); box-shadow: 0 1px 0 rgba(255,255,255,.9) inset, 0 24px 50px -30px rgba(80,55,25,.45); }
+html[data-fx="4"] .kpi.tealk { background: linear-gradient(135deg, rgba(132,198,178,.92), rgba(170,220,204,.85)); }
+html[data-fx="4"] .kpi.tank { background: linear-gradient(135deg, rgba(212,179,139,.95), rgba(230,205,170,.88)); }
+html[data-fx="4"] .side { background: rgba(29,27,23,.9); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
+html[data-fx="4"] .btn { position: relative; overflow: hidden; }
+html[data-fx="4"] .fx-ripple { position: absolute; border-radius: 50%; transform: scale(0); pointer-events: none; background: rgba(255,255,255,.55); animation: fx-ripple 600ms ease-out forwards; }
+@keyframes fx-ripple { to { transform: scale(2.6); opacity: 0; } }
+html[data-fx="4"] .page-head h1 { position: relative; }
+html[data-fx="4"] .fx-spark { position: absolute; width: 10px; height: 10px; pointer-events: none; animation: fx-spark 1.4s ease-in-out forwards; }
+@keyframes fx-spark { 0% { transform: scale(0) rotate(0); opacity: 0; } 40% { transform: scale(1) rotate(80deg); opacity: 1; } 100% { transform: scale(0) rotate(180deg); opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-fx] .bg::after, html[data-fx] .kpi::before, html[data-fx] .btn.teal, html[data-fx] .fx-in { animation: none !important; }
+}
+/* Midnight: the sidebar and teal buttons keep their original light/dark text */
+html[data-fx="2"] .side, html[data-fx="2"] .side-top, html[data-fx="2"] .side-nav a.on, html[data-fx="2"] .side-nav a:hover, html[data-fx="2"] .side-out, html[data-fx="2"] .side-brand { color: #F3EBDF; }
+html[data-fx="2"] .btn.teal, html[data-fx="2"] .nav a.on { color: #13120F; }
+html[data-fx="2"] .fx-pick { background: rgba(40,37,32,.92); }
+/* Midnight: dark versions of the app's light-only surfaces */
+html[data-fx="2"] .poscard, html[data-fx="2"] .pick, html[data-fx="2"] .pick-opt, html[data-fx="2"] .subnav a, html[data-fx="2"] .tab, html[data-fx="2"] .flt, html[data-fx="2"] .flt-search,
+html[data-fx="2"] .tp-gridwrap, html[data-fx="2"] .lx-srow, html[data-fx="2"] .seg2, html[data-fx="2"] .lx-tabs button, html[data-fx="2"] .top, html[data-fx="2"] .evbar { background: #1D1B17; border-color: #3a352e; color: #F3EBDF; }
+html[data-fx="2"] .subnav a.on, html[data-fx="2"] .tab.on, html[data-fx="2"] .lx-tabs button.on, html[data-fx="2"] .seg2 button.on { background: #F3EBDF; color: #13120F; border-color: #F3EBDF; }
+html[data-fx="2"] .poscard * { color: inherit; }
+html[data-fx="2"] .poscard .muted, html[data-fx="2"] .poscard .small { color: #A79E90; }
+html[data-fx="2"] .kpi::after { background: rgba(255,255,255,.06); }
+html[data-fx="2"] .chip:not(.good):not(.warn):not(.bad) { background: #2a2722; color: #F3EBDF; }
+html[data-fx="2"] .side-burger span { background: #F3EBDF; }
